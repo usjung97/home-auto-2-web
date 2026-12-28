@@ -10,12 +10,17 @@
 <body>
 <header id="top">
   <nav id="rooms"></nav>
-  <div id="clock"><span id="weather"></span> <b id="time"></b></div>
-  <button id="alloff" class="danger">일괄소등</button>
+  <div id="clock"><b id="time"></b> <span id="weather"></span></div>
+  <button id="go-out" class="danger">외출</button>
+  <button id="alloff" class="outline">일괄소등</button>
+  <button id="rot" class="ghost" title="화면 방향">⟳</button>
   <button id="open-settings" class="ghost">설정</button>
 </header>
 <div id="banners"></div>
+<div id="wx-card" class="hidden"></div>
+<div id="view-tools"></div>
 <main id="grid"></main>
+<div id="idle" class="hidden"></div>
 
 <div id="dialog" class="overlay hidden"><div class="card" id="dialog-body"></div></div>
 <section id="settings" class="hidden"></section>

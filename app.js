@@ -3,7 +3,7 @@
 // 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
 "use strict";
 
-const WEB_VERSION = "1.3";
+const WEB_VERSION = "1.4";
 const NEED_BRIDGE = 1;
 const C = window.CONFIG;
 const N = window.NativeBridge || null;
@@ -15,11 +15,20 @@ const S = {
   ha: { status: N ? "CONNECTING" : "NO_BRIDGE", error: null, attempts: 0, lastConnected: 0, url: "", states: {} },
   google: { permission: null, error: null, readAt: 0, devices: [] },
   overrides: {}, // id -> {on, until, start, src, batch}
-  room: "전체",
+  room: "fav", // fav(즐겨찾기) / on(켜진 기기) / 전체 / 방 이름
   info: { bridge: 0, app: "?", network: "?" },
 };
 const pending = {}; // reqId -> resolve
 let reqSeq = 0;
+
+// ---------- 이 폰의 화면 설정(localStorage, 공개 저장소에 올라가지 않음) ----------
+const P = Object.assign({
+  fav: ["geone", "geokeo", "tidong", "byeokdong", "tv", "ac_living", "light_anbang", "ac_anbang"],
+  fit: true, idleMin: 0, outVacuum: false, view: "fav",
+}, JSON.parse(localStorage.getItem("prefs") || "{}"));
+P.fav = P.fav.filter((id) => byId[id]);
+S.room = P.view;
+function savePrefs() { localStorage.setItem("prefs", JSON.stringify(P)); }
 
 // ---------- 앱과 주고받기 ----------
 window.__native = (event, data) => {
@@ -292,24 +301,81 @@ async function haSet(id, domain, service, data, what, done = "설정 완료") {
 
 // ---------- 화면: 타일 ----------
 const tileEls = {};
+let gridKey = "";
+function viewTiles() {
+  if (S.room === "fav") return P.fav.map((id) => byId[id]).filter(Boolean);
+  if (S.room === "on") return C.tiles.filter((t) => tileState(t).on === true || S.overrides[t.id]);
+  return C.tiles.filter((t) => S.room === "전체" || t.room === S.room);
+}
 function buildGrid() {
   const g = $("grid");
   g.innerHTML = "";
-  const rooms = S.room === "전체" ? C.rooms : [S.room];
-  for (const room of rooms) {
-    const list = C.tiles.filter((t) => t.room === room);
-    if (!list.length) continue;
-    if (S.room === "전체") g.append(el("div", "room-h", room));
-    for (const t of list) {
-      const e = el("div", "tile");
-      e.innerHTML = `<div class="name"></div><div class="detail"></div><div class="badge"></div>`;
-      e.querySelector(".name").textContent = t.label in { 조명: 1, 에어컨: 1, 제습기: 1 } && t.room !== "거실" ? `${t.room} ${t.label}` : t.label;
-      onPress(e, () => { const s = tileState(t); setPower(t.id, !(s.on ?? false)); }, () => openDetail(t.id));
-      tileEls[t.id] = e;
-      g.append(e);
-    }
+  for (const k of Object.keys(tileEls)) delete tileEls[k];
+  const list = viewTiles();
+  gridKey = list.map((t) => t.id).join(",");
+  const flat = S.room === "fav" || S.room === "on";
+  if (!list.length) {
+    g.append(el("div", "empty", S.room === "fav" ? "즐겨찾기가 없습니다. 기기를 길게 눌러 ★를 누르거나, 설정 → 즐겨찾기에서 고르세요."
+      : S.room === "on" ? "✓ 켜진 조명·가전이 없습니다." : "기기가 없습니다."));
   }
+  let lastRoom = null;
+  for (const t of list) {
+    if (S.room === "전체" && t.room !== lastRoom) { g.append(el("div", "room-h", t.room)); lastRoom = t.room; }
+    const e = el("div", "tile");
+    e.innerHTML = `<div class="name"></div><div class="detail"></div><div class="badge"></div>`;
+    e.querySelector(".name").textContent = flat ? nameOf(t) : t.label in { 조명: 1, 에어컨: 1, 제습기: 1 } && t.room !== "거실" ? `${t.room} ${t.label}` : t.label;
+    onPress(e, () => { const s = tileState(t); setPower(t.id, !(s.on ?? false)); }, () => openDetail(t.id));
+    tileEls[t.id] = e;
+    g.append(e);
+  }
+  buildViewTools();
+  paintWeatherCard();
+  applyFit();
 }
+// "켜진 기기" 화면은 목록이 바뀌면 다시 그린다(명령 중인 기기는 끝날 때까지 남겨 둔다)
+function refreshOnView() {
+  if (S.room === "on" && viewTiles().map((t) => t.id).join(",") !== gridKey) buildGrid();
+}
+function buildViewTools() {
+  const box = $("view-tools");
+  box.innerHTML = "";
+  if (S.room !== "on") return;
+  const on = C.tiles.filter((t) => tileState(t).on === true);
+  if (!on.length) return;
+  box.append(row(
+    btn(`모두 끄기 (${on.length})`, "danger", () => offBatch(on.map((t) => t.id), "모두 끄기")),
+    on.some((t) => t.kind === "LIGHT") ? btn("조명만 끄기", "outline", allLightsOff) : null));
+}
+function offBatch(ids, label) {
+  if (!ids.length) return toast("켜진 기기가 없습니다");
+  const b = { label, total: ids.length, ok: [], fail: [] };
+  b.undo = () => { const r = { label: "되돌리기", total: ids.length, ok: [], fail: [] }; ids.forEach((id) => setPower(id, true, r)); };
+  toast(`${label}: ${ids.length}개에 끄기 명령을 보냈습니다…`);
+  ids.forEach((id) => setPower(id, false, b));
+}
+
+// 즐겨찾기·켜진 기기 화면에서 "화면에 맞추기"가 켜져 있으면 스크롤 없이 한 화면에 들어가게 버튼 크기를 정한다
+function applyFit() {
+  const g = $("grid");
+  const tiles = [...g.querySelectorAll(".tile")];
+  const on = P.fit && (S.room === "fav" || S.room === "on") && tiles.length > 0;
+  g.classList.toggle("fit", on);
+  if (!on) { g.style.gridTemplateColumns = ""; g.style.removeProperty("--th"); g.style.removeProperty("--ts"); return; }
+  const gap = 10, W = g.clientWidth, H = window.innerHeight - g.getBoundingClientRect().top - 12, n = tiles.length;
+  let best = null;
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols);
+    const w = (W - gap * (cols - 1)) / cols, h = (H - gap * (rows - 1)) / rows;
+    if (w < 64) break;
+    const th = Math.min(h, w * 0.95, 170);
+    const score = Math.min(w, th * 1.4) - (th < 48 ? 1000 : 0);
+    if (!best || score > best.score) best = { cols, th, score };
+  }
+  g.style.gridTemplateColumns = `repeat(${best.cols}, 1fr)`;
+  g.style.setProperty("--th", Math.max(40, Math.floor(best.th)) + "px");
+  g.style.setProperty("--ts", Math.max(0.6, Math.min(1.3, best.th / 110)).toFixed(2));
+}
+window.addEventListener("resize", () => applyFit());
 
 function paintTiles() {
   for (const [id, e] of Object.entries(tileEls)) {
@@ -324,11 +390,17 @@ function paintTiles() {
 function buildRooms() {
   const nav = $("rooms");
   nav.innerHTML = "";
-  for (const r of ["전체", ...C.rooms]) {
-    const b = el("button", "chip" + (S.room === r ? " on" : ""), r);
-    b.onclick = () => { S.room = r; buildRooms(); buildGrid(); paintTiles(); };
+  for (const [r, label] of [["fav", "★ 즐겨찾기"], ["on", "켜짐"], ["전체", "전체"], ...C.rooms.map((x) => [x, x])]) {
+    const b = el("button", "chip" + (S.room === r ? " on" : "") + (r === "on" ? " oncount" : ""), label);
+    b.onclick = () => { S.room = r; P.view = r; savePrefs(); buildRooms(); buildGrid(); paintTiles(); };
     nav.append(b);
   }
+}
+function paintRooms() {
+  const n = C.tiles.filter((t) => tileState(t).on === true).length;
+  const b = document.querySelector("#rooms .oncount");
+  setText(b, n ? `켜짐 ${n}` : "켜짐 0");
+  if (b) b.classList.toggle("lit", n > 0);
 }
 
 // 짧게 누르면 tap, 0.5초 이상이면 long
@@ -361,6 +433,7 @@ function paintBanners() {
   if (box.dataset.key === key) return;
   box.dataset.key = key;
   box.innerHTML = "";
+  requestAnimationFrame(() => applyFit());
   for (const [text, act] of out) {
     const b = el("div", "banner");
     b.append(el("span", "", text));
@@ -373,6 +446,15 @@ function paintBanners() {
 let detailId = null, detailKey = "";
 function openDetail(id) { detailId = id; detailKey = ""; $("dialog").classList.remove("hidden"); paintDetail(); }
 function closeDetail() { detailId = null; $("dialog").classList.add("hidden"); }
+// 한 번 그리고 마는 창(외출, 날씨)
+function openStatic(render) {
+  detailId = null;
+  const body = $("dialog-body");
+  body.innerHTML = "";
+  render(body);
+  $("dialog").classList.remove("hidden");
+}
+function dialogOpen() { return !$("dialog").classList.contains("hidden"); }
 $("dialog").addEventListener("click", (e) => { if (e.target.id === "dialog") closeDetail(); });
 
 function paintDetail() {
@@ -386,7 +468,9 @@ function paintDetail() {
   body.append(el("h2", "", nameOf(t)));
   body.append(el("div", "", `상태: ${s.detail || "?"}  ·  경로: ${s.source === "HA" ? "집 서버(로컬)" : s.source === "GOOGLE" ? "구글 홈" : "없음"}`));
   const vac = t.kind === "VACUUM";
-  body.append(row(btn(vac ? "청소 시작" : "켜기", "primary", () => setPower(t.id, true)), btn(vac ? "충전대로" : "끄기", "outline", () => setPower(t.id, false))));
+  const fav = P.fav.includes(t.id);
+  body.append(row(btn(vac ? "청소 시작" : "켜기", "primary", () => setPower(t.id, true)), btn(vac ? "충전대로" : "끄기", "outline", () => setPower(t.id, false)),
+    chip(fav ? "★ 즐겨찾기" : "☆ 즐겨찾기", fav, () => toggleFav(t.id))));
 
   if (t.kind === "TV") paintTvRemote(body, t);
   if (s.ac) {
@@ -481,7 +565,46 @@ function buildSettings() {
   p.append(el("div", "", null, "g-status"));
   p.append(row(btn("권한 요청/변경", "outline", () => N && N.googlePermission()), btn("기기 다시 읽기", "outline", refreshGoogle)));
 
+  p.append(el("h3", "", "즐겨찾기"));
+  const fitSw = el("label", "switch");
+  fitSw.append(el("span", "", "버튼을 화면 크기에 맞추기 (끄면 스크롤)"));
+  const fitCb = el("input"); fitCb.type = "checkbox"; fitCb.checked = P.fit;
+  fitCb.onchange = () => { P.fit = fitCb.checked; savePrefs(); applyFit(); toast(P.fit ? "즐겨찾기 버튼을 화면에 맞춥니다" : "즐겨찾기 버튼을 원래 크기로 두고 스크롤합니다"); };
+  fitSw.append(fitCb); p.append(fitSw);
+  p.append(el("p", "note", "★ 표시한 기기가 즐겨찾기 화면에 이 순서로 나옵니다. ▲▼로 순서를 바꿉니다."));
+  const favBox = el("div", "favlist"); p.append(favBox);
+  const paintFavList = () => {
+    favBox.innerHTML = "";
+    const ordered = [...P.fav.map((id) => byId[id]), ...C.tiles.filter((t) => !P.fav.includes(t.id))];
+    for (const t of ordered) {
+      const on = P.fav.includes(t.id), i = P.fav.indexOf(t.id);
+      const r = el("div", "favrow" + (on ? " on" : ""));
+      r.append(chip(on ? "★" : "☆", on, () => { toggleFav(t.id, true); paintFavList(); }), el("span", "", nameOf(t)));
+      if (on) {
+        const up = btn("▲", "outline", () => { moveFav(i, -1); paintFavList(); }); up.disabled = i === 0;
+        const dn = btn("▼", "outline", () => { moveFav(i, 1); paintFavList(); }); dn.disabled = i === P.fav.length - 1;
+        r.append(up, dn);
+      }
+      favBox.append(r);
+    }
+  };
+  paintFavList();
+
+  p.append(el("h3", "", "외출"));
+  const vSw = el("label", "switch");
+  vSw.append(el("span", "", "외출할 때 로봇청소기 청소 시작 (기본값)"));
+  const vCb = el("input"); vCb.type = "checkbox"; vCb.checked = P.outVacuum;
+  vCb.onchange = () => { P.outVacuum = vCb.checked; savePrefs(); toast(P.outVacuum ? "외출 시 청소 시작을 기본으로 켭니다" : "외출 시 청소 시작을 기본으로 끕니다"); };
+  vSw.append(vCb); p.append(vSw);
+
   p.append(el("h3", "", "화면"));
+  p.append(el("div", "label", "화면 방향"));
+  const curO = N && S.info.bridge >= 5 ? N.orientation() : "auto";
+  p.append(row(...[["auto", "자동"], ["portrait", "세로"], ["landscape", "가로"]].map(([m, ko]) =>
+    chip(ko, curO === m, () => { setOrientation(m); settingsKey = ""; buildSettings(); }))));
+  p.append(el("div", "label", "대기 화면 (터치가 없으면 어둡게 시계·날씨만 표시)"));
+  p.append(row(...[[0, "끔"], [1, "1분"], [3, "3분"], [10, "10분"]].map(([m, ko]) =>
+    chip(ko, P.idleMin === m, () => { P.idleMin = m; savePrefs(); toast(m ? `${m}분 동안 터치가 없으면 대기 화면으로 바뀝니다` : "대기 화면을 끕니다"); settingsKey = ""; buildSettings(); }))));
   const sw = el("label", "switch");
   sw.append(el("span", "", "벽 모드 (화면 꺼짐 방지, 상태바 숨김)"));
   const cb = el("input"); cb.type = "checkbox"; cb.checked = N ? N.wallMode() : false;
@@ -553,13 +676,259 @@ function nextToast() {
   snackTimer = setTimeout(nextToast, m.undo ? 5000 : queue.length ? 2500 : 4000);
 }
 
+// ---------- 즐겨찾기 ----------
+function toggleFav(id, quiet = false) {
+  const t = byId[id], i = P.fav.indexOf(id);
+  if (i >= 0) P.fav.splice(i, 1); else P.fav.push(id);
+  savePrefs();
+  if (!quiet) toast(i >= 0 ? `☆ ${nameOf(t)}: 즐겨찾기에서 뺐습니다` : `★ ${nameOf(t)}: 즐겨찾기에 넣었습니다`);
+  detailKey = "";
+  if (S.room === "fav") buildGrid();
+}
+function moveFav(i, d) {
+  const j = i + d;
+  if (j < 0 || j >= P.fav.length) return;
+  [P.fav[i], P.fav[j]] = [P.fav[j], P.fav[i]];
+  savePrefs();
+  if (S.room === "fav") buildGrid();
+}
+
+// ---------- 외출 ----------
+function openOut() {
+  const on = C.tiles.filter((t) => tileState(t).on === true && t.kind !== "VACUUM");
+  const vac = C.tiles.find((t) => t.kind === "VACUUM");
+  const checks = {};
+  openStatic((body) => {
+    body.append(el("h2", "", "외출"));
+    const adv = weatherAdvice();
+    if (adv.length) body.append(el("div", "advice", adv.join("  ·  ")));
+    if (!on.length) body.append(el("p", "", "✓ 켜진 조명·가전이 없습니다."));
+    else {
+      body.append(el("div", "label", `끌 기기 (${on.length}개 켜져 있음)`));
+      for (const t of on) {
+        const r = el("label", "switch");
+        r.append(el("span", "", `${nameOf(t)} · ${tileState(t).detail || ""}`));
+        const cb = el("input"); cb.type = "checkbox"; cb.checked = true; checks[t.id] = cb;
+        r.append(cb); body.append(r);
+      }
+    }
+    let vcb = null;
+    if (vac) {
+      body.append(el("div", "label", "함께 할 일"));
+      const r = el("label", "switch");
+      r.append(el("span", "", `로봇청소기 청소 시작 (${tileState(vac).detail || "?"})`));
+      vcb = el("input"); vcb.type = "checkbox"; vcb.checked = P.outVacuum && tileState(vac).on !== true;
+      r.append(vcb); body.append(r);
+    }
+    body.append(row(
+      btn("외출 실행", "danger", () => {
+        const ids = on.filter((t) => checks[t.id].checked).map((t) => t.id);
+        closeDetail();
+        if (ids.length) offBatch(ids, "외출");
+        if (vcb && vcb.checked) setPower(vac.id, true);
+        if (!ids.length && !(vcb && vcb.checked)) toast("외출: 할 일이 없습니다. 다녀오세요!");
+      }),
+      btn("취소", "ghost", closeDetail)));
+  });
+}
+
+// ---------- 화면 방향 ----------
+function setOrientation(m) {
+  if (!N || S.info.bridge < 5) return toast(`❌ 화면 방향을 바꾸려면 앱 1.4 이상이 필요합니다 (지금 ${S.info.app})`);
+  N.setOrientation(m);
+  toast(`화면 방향: ${{ auto: "자동 회전", portrait: "세로 고정", landscape: "가로 고정" }[m]}`);
+}
+function toggleRotation() {
+  const cur = N && S.info.bridge >= 5 ? N.orientation() : "auto";
+  const landNow = cur === "landscape" || (cur === "auto" && window.innerWidth > window.innerHeight);
+  setOrientation(landNow ? "portrait" : "landscape");
+}
+
+// ---------- 대기 화면 ----------
+let lastTouch = Date.now();
+document.addEventListener("pointerdown", (e) => {
+  lastTouch = Date.now();
+  if (!$("idle").classList.contains("hidden")) { e.stopPropagation(); e.preventDefault(); wake(); }
+}, true);
+function checkIdle() {
+  if (!P.idleMin || settingsOpen || dialogOpen() || !$("idle").classList.contains("hidden")) return;
+  if (Date.now() - lastTouch < P.idleMin * 60000) return;
+  $("idle").classList.remove("hidden");
+  paintIdle();
+  if (N && S.info.bridge >= 5) N.setBrightness(0.05);
+}
+function wake() {
+  $("idle").classList.add("hidden");
+  lastTouch = Date.now();
+  if (N && S.info.bridge >= 5) N.setBrightness(-1);
+}
+function paintIdle() {
+  const box = $("idle"), d = new Date();
+  const on = C.tiles.filter((t) => tileState(t).on === true);
+  const key = hhmm() + JSON.stringify(W.at) + on.length;
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.innerHTML = "";
+  box.append(el("div", "idle-time", hhmm()));
+  box.append(el("div", "idle-date", d.toLocaleDateString("ko-KR", { month: "long", day: "numeric", weekday: "long" })));
+  if (W.cur) box.append(el("div", "idle-wx", `${wmo(W.cur.weather_code)[1]} ${Math.round(W.cur.temperature_2m)}°  ${wmo(W.cur.weather_code)[0]}`));
+  const adv = weatherAdvice();
+  if (adv.length) box.append(el("div", "idle-adv", adv.join("  ·  ")));
+  box.append(el("div", "idle-on", on.length ? `켜진 기기 ${on.length}개: ${on.slice(0, 4).map(nameOf).join(", ")}${on.length > 4 ? " …" : ""}` : "켜진 기기 없음"));
+  box.append(el("div", "idle-hint", "화면을 누르면 돌아갑니다"));
+}
+
+// ---------- 날씨 (Open-Meteo, 무료·키 없음) ----------
+// 위치는 집 서버 설정(get_config)에서 한 번 받아 이 폰에만 저장한다(소수 둘째 자리, 약 1km).
+let W = { cur: null, hourly: null, daily: null, aq: null, at: 0, err: null };
+let wxBusy = false, locAsked = 0;
+function loadWeatherCache() { try { const c = JSON.parse(localStorage.getItem("wx") || "null"); if (c) W = c; } catch (e) { /* 무시 */ } }
+function wxLoc() { try { return JSON.parse(localStorage.getItem("wxloc") || "null"); } catch (e) { return null; } }
+async function wxTick() {
+  const loc = wxLoc();
+  if (!loc) {
+    if (S.ha.status === "CONNECTED" && S.info.bridge >= 5 && Date.now() - locAsked > 60000) {
+      locAsked = Date.now();
+      const r = await native("haWs", JSON.stringify({ type: "get_config" }));
+      if (r.ok && r.data && r.data.latitude != null) {
+        localStorage.setItem("wxloc", JSON.stringify({ lat: +r.data.latitude.toFixed(2), lon: +r.data.longitude.toFixed(2) }));
+        fetchWeather();
+      }
+    }
+    return;
+  }
+  if (Date.now() - (W.at || 0) > 15 * 60000 && !wxBusy) fetchWeather();
+}
+async function fetchWeather() {
+  const loc = wxLoc();
+  if (!loc || wxBusy) return;
+  wxBusy = true;
+  try {
+    const q = `latitude=${loc.lat}&longitude=${loc.lon}&timezone=Asia%2FSeoul`;
+    const [f, a] = await Promise.all([
+      fetch(`https://api.open-meteo.com/v1/forecast?${q}&forecast_days=2` +
+        "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,precipitation" +
+        "&hourly=temperature_2m,precipitation_probability,weather_code" +
+        "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max,sunrise,sunset").then((r) => r.json()),
+      fetch(`https://air-quality-api.open-meteo.com/v1/air-quality?${q}&current=pm10,pm2_5`).then((r) => r.json()).catch(() => null),
+    ]);
+    if (!f.current) throw new Error(f.reason || "응답 형식 오류");
+    W = { cur: f.current, hourly: f.hourly, daily: f.daily, aq: a && a.current ? a.current : null, at: Date.now(), err: null };
+    localStorage.setItem("wx", JSON.stringify(W));
+  } catch (e) {
+    W.err = String(e.message || e);
+    W.at = Date.now() - 10 * 60000; // 5분 뒤 다시 시도
+  } finally { wxBusy = false; paintWeatherCard(); }
+}
+const WMO = { 0: ["맑음", "☀️"], 1: ["대체로 맑음", "🌤️"], 2: ["구름 조금", "⛅"], 3: ["흐림", "☁️"], 45: ["안개", "🌫️"], 48: ["안개", "🌫️"],
+  51: ["이슬비", "🌦️"], 53: ["이슬비", "🌦️"], 55: ["이슬비", "🌦️"], 56: ["어는 비", "🌧️"], 57: ["어는 비", "🌧️"],
+  61: ["비", "🌧️"], 63: ["비", "🌧️"], 65: ["강한 비", "🌧️"], 66: ["어는 비", "🌧️"], 67: ["어는 비", "🌧️"],
+  71: ["눈", "🌨️"], 73: ["눈", "🌨️"], 75: ["많은 눈", "❄️"], 77: ["싸락눈", "🌨️"], 80: ["소나기", "🌦️"], 81: ["소나기", "🌧️"], 82: ["강한 소나기", "⛈️"],
+  85: ["눈", "🌨️"], 86: ["많은 눈", "❄️"], 95: ["뇌우", "⛈️"], 96: ["뇌우·우박", "⛈️"], 99: ["뇌우·우박", "⛈️"] };
+function wmo(c) { return WMO[c] || ["", "🌡️"]; }
+function pmGrade(v, kind) {
+  if (v == null) return null;
+  const lim = kind === "pm10" ? [30, 80, 150] : [15, 35, 75];
+  return v <= lim[0] ? "좋음" : v <= lim[1] ? "보통" : v <= lim[2] ? "나쁨" : "매우나쁨";
+}
+// 지금부터 n시간 동안의 시간별 예보
+function nextHours(n) {
+  if (!W.hourly) return [];
+  const now = Date.now(), out = [];
+  W.hourly.time.forEach((t, i) => {
+    const ms = new Date(t + ":00+09:00").getTime();
+    if (ms > now - 3600000 && out.length < n) out.push({ ms, temp: W.hourly.temperature_2m[i], pop: W.hourly.precipitation_probability[i], code: W.hourly.weather_code[i] });
+  });
+  return out;
+}
+function weatherAdvice() {
+  if (!W.cur) return [];
+  const out = [];
+  const h = nextHours(12), maxPop = Math.max(0, ...h.map((x) => x.pop ?? 0));
+  const wet = h.find((x) => (x.pop ?? 0) >= 50 || x.code >= 51);
+  if (W.cur.precipitation > 0 || [51, 53, 55, 61, 63, 65, 80, 81, 82, 95].includes(W.cur.weather_code)) out.push("☔ 지금 비/눈 — 우산 챙기세요");
+  else if (wet) out.push(`☔ ${new Date(wet.ms).getHours()}시쯤 비/눈 ${wet.pop ?? ""}% — 우산 챙기세요`);
+  else if (maxPop >= 30) out.push(`🌂 강수확률 최대 ${maxPop}%`);
+  const g10 = W.aq && pmGrade(W.aq.pm10, "pm10"), g25 = W.aq && pmGrade(W.aq.pm2_5, "pm25");
+  if ([g10, g25].some((g) => g === "나쁨" || g === "매우나쁨")) out.push(`😷 미세먼지 ${[g10, g25].includes("매우나쁨") ? "매우나쁨" : "나쁨"} — 마스크`);
+  if (W.daily) {
+    const hi = W.daily.temperature_2m_max[0], lo = W.daily.temperature_2m_min[0];
+    if (hi - lo >= 10) out.push(`🧥 일교차 ${Math.round(hi - lo)}°`);
+    if ((W.daily.uv_index_max[0] ?? 0) >= 6) out.push("🧴 자외선 높음");
+  }
+  if (W.cur.apparent_temperature <= -5) out.push(`🧣 체감 ${Math.round(W.cur.apparent_temperature)}°`);
+  return out;
+}
+function paintWeatherCard() {
+  const box = $("wx-card");
+  const show = S.room === "fav";
+  box.classList.toggle("hidden", !show);
+  if (!show) return;
+  box.innerHTML = "";
+  box.onclick = openWeather;
+  if (!W.cur) {
+    requestAnimationFrame(() => applyFit());
+    box.append(el("div", "note", !wxLoc() ? "날씨: 집 Wi-Fi에서 앱을 한 번 열면 집 위치를 받아 날씨를 보여 줍니다." + (S.info.bridge < 5 ? " (앱 1.4 이상 필요)" : "")
+      : W.err ? `날씨를 받지 못했습니다: ${W.err}` : "날씨를 받는 중…"));
+    return;
+  }
+  const c = W.cur, d = W.daily;
+  const main = el("div", "wx-main");
+  main.append(el("span", "wx-icon", wmo(c.weather_code)[1]), el("span", "wx-temp", `${Math.round(c.temperature_2m)}°`));
+  const info = el("div", "wx-info");
+  info.append(el("div", "", `${wmo(c.weather_code)[0]} · 체감 ${Math.round(c.apparent_temperature)}°`));
+  if (d) info.append(el("div", "note", `최저 ${Math.round(d.temperature_2m_min[0])}° / 최고 ${Math.round(d.temperature_2m_max[0])}° · 강수 ${d.precipitation_probability_max[0] ?? "-"}%`));
+  if (W.aq) info.append(el("div", "note", `미세 ${pmGrade(W.aq.pm10, "pm10")} · 초미세 ${pmGrade(W.aq.pm2_5, "pm25")}`));
+  main.append(info);
+  box.append(main);
+  const adv = weatherAdvice();
+  if (adv.length) box.append(el("div", "advice", adv.join("  ·  ")));
+  applyFit(); // 카드 높이가 바뀌면 버튼 크기도 다시 계산
+}
+function openWeather() {
+  openStatic((body) => {
+    body.append(el("h2", "", "날씨"));
+    if (!W.cur) { body.append(el("p", "note", wxLoc() ? "날씨를 아직 받지 못했습니다." : "집 Wi-Fi에서 앱을 한 번 열면 집 위치를 받아 옵니다.")); body.append(row(btn("닫기", "ghost", closeDetail))); return; }
+    const c = W.cur;
+    body.append(el("div", "", `${wmo(c.weather_code)[1]} ${Math.round(c.temperature_2m)}° ${wmo(c.weather_code)[0]} · 체감 ${Math.round(c.apparent_temperature)}° · 습도 ${c.relative_humidity_2m}% · 바람 ${Math.round(c.wind_speed_10m / 3.6)}m/s`));
+    if (W.aq) body.append(el("div", "note", `미세먼지 ${Math.round(W.aq.pm10)}㎍/㎥ (${pmGrade(W.aq.pm10, "pm10")}) · 초미세먼지 ${Math.round(W.aq.pm2_5)}㎍/㎥ (${pmGrade(W.aq.pm2_5, "pm25")})`));
+    const adv = weatherAdvice();
+    if (adv.length) body.append(el("div", "advice", adv.join("  ·  ")));
+    body.append(el("div", "label", "앞으로 12시간"));
+    const hours = el("div", "hours");
+    for (const h of nextHours(12)) {
+      const cell = el("div", "hour");
+      cell.append(el("div", "note", `${new Date(h.ms).getHours()}시`), el("div", "", wmo(h.code)[1]), el("div", "", `${Math.round(h.temp)}°`),
+        el("div", "note" + ((h.pop ?? 0) >= 50 ? " rain" : ""), `${h.pop ?? "-"}%`));
+      hours.append(cell);
+    }
+    body.append(hours);
+    if (W.daily && W.daily.time.length > 1) {
+      const d = W.daily;
+      body.append(el("div", "label", "내일"));
+      body.append(el("div", "", `${wmo(d.weather_code[1])[1]} ${wmo(d.weather_code[1])[0]} · 최저 ${Math.round(d.temperature_2m_min[1])}° / 최고 ${Math.round(d.temperature_2m_max[1])}° · 강수 ${d.precipitation_probability_max[1] ?? "-"}%`));
+    }
+    body.append(el("p", "note", `Open-Meteo · ${hms(W.at)} 기준`));
+    body.append(row(btn("새로 고침", "outline", () => { W.at = 0; fetchWeather().then(() => { closeDetail(); openWeather(); }); }), btn("닫기", "ghost", closeDetail)));
+  });
+}
+
 // ---------- 공통 ----------
-function update() { settleOverrides(); paintTiles(); paintBanners(); paintDetail(); paintSettings(); paintTop(); }
+function update() {
+  settleOverrides(); refreshOnView(); paintTiles(); paintRooms(); paintBanners(); paintDetail(); paintSettings(); paintTop(); checkIdle();
+  if (S.room === "on" && $("view-tools").dataset.n !== String(C.tiles.filter((t) => tileState(t).on === true).length)) {
+    buildViewTools(); $("view-tools").dataset.n = String(C.tiles.filter((t) => tileState(t).on === true).length);
+  }
+  wxTick();
+}
+function hhmm(d = new Date()) { return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; }
 function paintTop() {
-  const d = new Date();
-  setText($("time"), `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`);
+  setText($("time"), hhmm());
   const w = S.ha.status === "CONNECTED" && S.ha.states[C.weather];
-  setText($("weather"), w ? [weatherKo(w.state), w.attributes?.temperature != null ? fmt(w.attributes.temperature) + "°" : null].filter(Boolean).join(" ") : "");
+  const txt = W.cur ? `${wmo(W.cur.weather_code)[1]} ${Math.round(W.cur.temperature_2m)}°`
+    : w ? [weatherKo(w.state), w.attributes?.temperature != null ? fmt(w.attributes.temperature) + "°" : null].filter(Boolean).join(" ") : "";
+  setText($("weather"), txt);
+  if (!$("idle").classList.contains("hidden")) paintIdle();
 }
 function el(tag, cls = "", text = null, id = null) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; if (id) e.id = id; return e; }
 function btn(text, cls, fn) { const b = el("button", cls, text); b.onclick = fn; return b; }
@@ -586,14 +955,19 @@ function tokenProblem(s) {
 
 // 뒤로 가기: 열린 창이 있으면 닫는다
 window.__back = () => {
-  if (detailId) { closeDetail(); return true; }
+  if (!$("idle").classList.contains("hidden")) { wake(); return true; }
+  if (dialogOpen()) { closeDetail(); return true; }
   if (settingsOpen) { closeSettings(); return true; }
   return false;
 };
 
 // ---------- 시작 ----------
 $("alloff").onclick = allLightsOff;
+$("go-out").onclick = openOut;
+$("rot").onclick = toggleRotation;
+$("weather").onclick = openWeather;
 $("open-settings").onclick = openSettings;
+loadWeatherCache();
 if (N) {
   try { S.info = JSON.parse(N.info()); } catch (e) { /* 아주 오래된 앱 */ }
   N.haWatch(JSON.stringify([...new Set(C.tiles.flatMap((t) => [t.ha, t.haBattery, t.haRemote]).filter(Boolean).concat(C.weather))]));
