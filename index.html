@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="color-scheme" content="dark">
+<title>우리집</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <nav id="rooms"></nav>
+  <div id="clock"><span id="weather"></span> <b id="time"></b></div>
+  <button id="alloff" class="danger">일괄소등</button>
+  <button id="open-settings" class="ghost">설정</button>
+</header>
+<div id="banners"></div>
+<main id="grid"></main>
+
+<div id="dialog" class="overlay hidden"><div class="card" id="dialog-body"></div></div>
+<section id="settings" class="hidden"></section>
+<div id="snack" class="hidden"><span id="snack-text"></span><button id="snack-undo" class="ghost hidden">되돌리기</button></div>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

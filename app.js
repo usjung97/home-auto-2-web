@@ -1,0 +1,503 @@
+// 우리집 웹 화면. 앱(NativeBridge)이 집 서버(HA)와 구글 홈 연결을 맡고, 여기서는 화면과 판단을 맡는다.
+// 규칙: 집 서버가 연결돼 있고 그 기기가 살아 있으면 집 서버(로컬), 아니면 구글 홈.
+// 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
+"use strict";
+
+const WEB_VERSION = "1.0";
+const NEED_BRIDGE = 1;
+const C = window.CONFIG;
+const N = window.NativeBridge || null;
+const $ = (id) => document.getElementById(id);
+const byId = Object.fromEntries(C.tiles.map((t) => [t.id, t]));
+
+// ---------- 상태 ----------
+const S = {
+  ha: { status: N ? "CONNECTING" : "NO_BRIDGE", error: null, attempts: 0, lastConnected: 0, url: "", states: {} },
+  google: { permission: null, error: null, readAt: 0, devices: [] },
+  overrides: {}, // id -> {on, until, start, src, batch}
+  room: "전체",
+  info: { bridge: 0, app: "?", network: "?" },
+};
+const pending = {}; // reqId -> resolve
+let reqSeq = 0;
+
+// ---------- 앱과 주고받기 ----------
+window.__native = (event, data) => {
+  if (event === "ha") S.ha = data;
+  else if (event === "google") S.google = data;
+  else if (event === "result") { const r = pending[data.reqId]; delete pending[data.reqId]; if (r) r(data); }
+  else if (event === "message") toast(data.text);
+  else if (event === "resume") S.info.network = data.network;
+  update();
+};
+
+function native(fn, ...args) {
+  return new Promise((resolve) => {
+    const reqId = "r" + ++reqSeq;
+    pending[reqId] = resolve;
+    try { N[fn](reqId, ...args); } catch (e) { delete pending[reqId]; resolve({ ok: false, error: String(e.message || e) }); }
+  });
+}
+const haCall = (domain, service, entity, data = {}) => native("haCall", domain, service, entity, JSON.stringify(data));
+const googleCmd = (deviceId, action) => native("googleCommand", deviceId, action);
+
+// ---------- 구글 기기 찾기 ----------
+function googleDevice(t) {
+  const devs = S.google.devices || [];
+  if (t.google) {
+    const room = t.googleRoom || t.room;
+    const exact = devs.find((d) => d.name === t.google && d.room === room);
+    if (exact) return exact;
+    const same = devs.filter((d) => d.name === t.google);
+    return same.length === 1 ? same[0] : null;
+  }
+  if (t.kind === "VACUUM") {
+    const v = devs.filter((d) => (d.types || []).includes("RoboticVacuumCleanerDevice"));
+    return v.length === 1 ? v[0] : null;
+  }
+  return null;
+}
+
+function googleState(t) {
+  const d = googleDevice(t);
+  if (!d || !d.online) return null;
+  if (t.kind === "VACUUM") {
+    if (!d.vac) return null;
+    const on = d.vac.op === 1;
+    return { on, online: true, source: "GOOGLE", detail: VAC_OP[d.vac.op] || (on ? "청소 중" : "대기") };
+  }
+  if (typeof d.on !== "boolean") return null;
+  return { on: d.on, online: true, source: "GOOGLE", detail: d.on ? "켜짐" : "꺼짐" };
+}
+const VAC_OP = { 0: "정지", 1: "청소 중", 2: "일시정지", 3: "오류", 64: "복귀 중", 65: "충전 중", 66: "충전대" };
+
+// ---------- 상태 합치기 ----------
+function haUsable(t) {
+  if (S.ha.status !== "CONNECTED" || !t.ha) return null;
+  const s = S.ha.states[t.ha];
+  return s && !["unavailable", "unknown"].includes(s.state) ? s : null;
+}
+
+function fromHa(t, s) {
+  const a = s.attributes || {}, st = s.state;
+  switch (t.kind) {
+    case "AC": {
+      const on = st !== "off";
+      const ac = { mode: st, target: a.temperature ?? null, current: a.current_temperature ?? null, modes: a.hvac_modes || [],
+        min: a.min_temp ?? 18, max: a.max_temp ?? 30, step: a.target_temp_step ?? 1 };
+      const detail = on ? `${modeKo(st)} ${ac.target != null ? fmt(ac.target) + "°" : ""}`.trim()
+        : "꺼짐" + (ac.current != null ? ` · 실내 ${fmt(ac.current)}°` : "");
+      return { on, online: true, source: "HA", detail, ac };
+    }
+    case "DEHUMIDIFIER": {
+      const on = st === "on";
+      const dh = { target: a.humidity ?? null, current: a.current_humidity ?? null, mode: a.mode || null,
+        modes: a.available_modes || [], min: a.min_humidity ?? 30, max: a.max_humidity ?? 70 };
+      return { on, online: true, source: "HA", detail: [on ? "켜짐" : "꺼짐", dh.current != null ? `현재 ${dh.current}%` : null].filter(Boolean).join(" · "), dh };
+    }
+    case "VACUUM": {
+      const b = t.haBattery && S.ha.states[t.haBattery] ? Math.round(parseFloat(S.ha.states[t.haBattery].state)) : null;
+      const battery = Number.isFinite(b) ? b : null;
+      const vac = { state: st, battery, fan: a.fan_speed || null, fans: a.fan_speed_list || [] };
+      return { on: st === "cleaning", online: true, source: "HA", detail: [vacKo(st), battery != null ? battery + "%" : null].filter(Boolean).join(" · "), vac };
+    }
+    default:
+      return { on: st === "on", online: true, source: "HA", detail: st === "on" ? "켜짐" : "꺼짐" };
+  }
+}
+
+function rawState(t) {
+  const h = haUsable(t);
+  return h ? fromHa(t, h) : googleState(t);
+}
+
+function tileState(t) {
+  const base = rawState(t) || { on: null, online: false, source: null, detail: "연결 안 됨" };
+  const ov = S.overrides[t.id];
+  if (ov && ov.until > Date.now() && base.on !== ov.on) {
+    const detail = t.kind === "VACUUM" ? (ov.on ? "청소 시작 중…" : "복귀 명령 중…") : ov.on ? "켜는 중…" : "끄는 중…";
+    return { ...base, on: ov.on, pending: true, detail };
+  }
+  return base;
+}
+
+// 기기 값이 목표에 도달했거나(성공) 시간이 지난(응답 없음) override 를 치우고 결과를 알린다
+function settleOverrides() {
+  const now = Date.now();
+  for (const [id, o] of Object.entries(S.overrides)) {
+    const t = byId[id];
+    const cur = rawState(t);
+    const ok = cur && cur.on === o.on;
+    if (!ok && o.until > now) continue;
+    delete S.overrides[id];
+    const via = o.src === "HA" ? "로컬" : "구글";
+    if (o.batch) batchResult(o.batch, nameOf(t), ok);
+    else if (ok) {
+      const what = t.kind === "VACUUM" ? (o.on ? "청소 시작" : "복귀 시작") : o.on ? "켜짐" : "꺼짐";
+      toast(`✅ ${nameOf(t)} ${what} (${via}, ${((now - o.start) / 1000).toFixed(1)}초)`);
+    } else toast(`⚠️ ${nameOf(t)}: 명령은 보냈지만 8초 안에 상태가 바뀌지 않았습니다 (${via})`);
+  }
+}
+
+// ---------- 명령 ----------
+async function setPower(id, on, batch = null) {
+  const t = byId[id];
+  const src = tileState(t).source;
+  if (!src) {
+    if (batch) batchResult(batch, nameOf(t), false);
+    else toast(`❌ ${nameOf(t)}: 지금 제어할 경로가 없습니다 (집 서버·구글 홈 모두 연결 안 됨)`);
+    return;
+  }
+  const now = Date.now();
+  S.overrides[id] = { on, until: now + 8000, start: now, src, batch };
+  update();
+  let r;
+  if (src === "HA") {
+    if (t.kind === "VACUUM") r = await haCall("vacuum", on ? "start" : "return_to_base", t.ha);
+    else {
+      const domain = { AC: "climate", DEHUMIDIFIER: "humidifier" }[t.kind] || t.ha.split(".")[0];
+      r = await haCall(domain, on ? "turn_on" : "turn_off", t.ha);
+    }
+  } else {
+    const d = googleDevice(t);
+    r = d ? await googleCmd(d.id, t.kind === "VACUUM" ? (on ? "vac_start" : "vac_home") : on ? "on" : "off")
+      : { ok: false, error: "구글 홈에서 기기를 찾을 수 없음" };
+  }
+  if (!r.ok) {
+    delete S.overrides[id];
+    if (batch) batchResult(batch, nameOf(t), false);
+    else toast(`❌ ${nameOf(t)} 제어 실패: ${r.error}`);
+    update();
+  }
+}
+
+function allLightsOff() {
+  const targets = C.tiles.filter((t) => t.kind === "LIGHT" && tileState(t).on === true).map((t) => t.id);
+  if (!targets.length) return toast("켜진 조명이 없습니다");
+  const b = { label: "일괄소등", total: targets.length, ok: [], fail: [] };
+  b.undo = () => { const r = { label: "되돌리기", total: targets.length, ok: [], fail: [] }; targets.forEach((id) => setPower(id, true, r)); };
+  toast(`일괄소등: 조명 ${targets.length}개에 끄기 명령을 보냈습니다…`);
+  targets.forEach((id) => setPower(id, false, b));
+}
+
+function batchResult(b, who, ok) {
+  (ok ? b.ok : b.fail).push(who);
+  if (b.ok.length + b.fail.length !== b.total) return;
+  toast(b.fail.length ? `⚠️ ${b.label}: ${b.ok.length}개 완료, ${b.fail.length}개 응답 없음/실패 (${b.fail.join(", ")})`
+    : `✅ ${b.label}: ${b.total}개 모두 완료`, b.undo);
+}
+
+async function haSet(id, domain, service, data, what, done = "설정 완료") {
+  const t = byId[id];
+  const r = await haCall(domain, service, t.ha, data);
+  toast(r.ok ? `✅ ${nameOf(t)} ${what} ${done}` : `❌ ${nameOf(t)} ${what} 실패: ${r.error}`);
+}
+
+// ---------- 화면: 타일 ----------
+const tileEls = {};
+function buildGrid() {
+  const g = $("grid");
+  g.innerHTML = "";
+  const rooms = S.room === "전체" ? C.rooms : [S.room];
+  for (const room of rooms) {
+    const list = C.tiles.filter((t) => t.room === room);
+    if (!list.length) continue;
+    if (S.room === "전체") g.append(el("div", "room-h", room));
+    for (const t of list) {
+      const e = el("div", "tile");
+      e.innerHTML = `<div class="name"></div><div class="detail"></div><div class="badge"></div>`;
+      e.querySelector(".name").textContent = t.label in { 조명: 1, 에어컨: 1, 제습기: 1 } && t.room !== "거실" ? `${t.room} ${t.label}` : t.label;
+      onPress(e, () => { const s = tileState(t); setPower(t.id, !(s.on ?? false)); }, () => openDetail(t.id));
+      tileEls[t.id] = e;
+      g.append(e);
+    }
+  }
+}
+
+function paintTiles() {
+  for (const [id, e] of Object.entries(tileEls)) {
+    if (!e.isConnected) continue;
+    const t = byId[id], s = tileState(t);
+    e.className = "tile" + (!s.online ? " dead" : s.on ? " on" : "") + (t.kind === "AC" ? " sky" : ["DEHUMIDIFIER", "PURIFIER", "VACUUM"].includes(t.kind) ? " mint" : "") + (s.pending ? " pending" : "");
+    setText(e.querySelector(".detail"), s.detail || "…");
+    setText(e.querySelector(".badge"), s.source === "HA" ? "로컬" : s.source === "GOOGLE" ? "구글" : "");
+  }
+}
+
+function buildRooms() {
+  const nav = $("rooms");
+  nav.innerHTML = "";
+  for (const r of ["전체", ...C.rooms]) {
+    const b = el("button", "chip" + (S.room === r ? " on" : ""), r);
+    b.onclick = () => { S.room = r; buildRooms(); buildGrid(); paintTiles(); };
+    nav.append(b);
+  }
+}
+
+// 짧게 누르면 tap, 0.5초 이상이면 long
+function onPress(e, tap, long) {
+  let timer = null, fired = false, sx = 0, sy = 0;
+  e.addEventListener("pointerdown", (ev) => { fired = false; sx = ev.clientX; sy = ev.clientY; timer = setTimeout(() => { fired = true; long(); }, 500); });
+  e.addEventListener("pointermove", (ev) => { if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 12) clearTimeout(timer); });
+  e.addEventListener("pointerup", () => { clearTimeout(timer); if (!fired) tap(); });
+  e.addEventListener("pointercancel", () => clearTimeout(timer));
+  e.addEventListener("contextmenu", (ev) => ev.preventDefault());
+}
+
+// ---------- 화면: 상단 배너 ----------
+function paintBanners() {
+  const out = [];
+  const g = S.google;
+  if (!N) out.push(["이 화면은 '우리집' 앱 안에서 열어야 기기를 제어할 수 있습니다.", null]);
+  else {
+    if (S.info.bridge < NEED_BRIDGE) out.push(["앱이 오래됐습니다. 새 앱을 설치해 주세요.", null]);
+    if (g.permission && g.permission !== "GRANTED") out.push(["구글 홈 권한이 필요합니다.", ["권한 요청", () => N.googlePermission()]]);
+    if (g.error) out.push(["구글 홈: " + g.error, ["다시 읽기", refreshGoogle]]);
+    const st = S.ha.status;
+    if (st === "NO_TOKEN") out.push(["집 서버 토큰이 설정되지 않았습니다. 집 밖에서는 구글 홈으로 제어합니다.", ["설정", openSettings]]);
+    else if (st === "AUTH_FAILED") out.push(["집 서버 토큰이 맞지 않습니다.", ["설정", openSettings]]);
+    else if (st === "UNREACHABLE" && S.info.network === "Wi-Fi") out.push(["집 서버에 닿지 않습니다 (구글 홈으로 제어 중).", ["설정", openSettings]]);
+    else if (st === "ERROR") out.push(["집 서버 연결 실패 (구글 홈으로 제어 중).", ["설정", openSettings]]);
+  }
+  const key = JSON.stringify(out.map((o) => o[0]));
+  const box = $("banners");
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.innerHTML = "";
+  for (const [text, act] of out) {
+    const b = el("div", "banner");
+    b.append(el("span", "", text));
+    if (act) { const btn = el("button", "ghost", act[0]); btn.onclick = act[1]; b.append(btn); }
+    box.append(b);
+  }
+}
+
+// ---------- 화면: 상세 ----------
+let detailId = null, detailKey = "";
+function openDetail(id) { detailId = id; detailKey = ""; $("dialog").classList.remove("hidden"); paintDetail(); }
+function closeDetail() { detailId = null; $("dialog").classList.add("hidden"); }
+$("dialog").addEventListener("click", (e) => { if (e.target.id === "dialog") closeDetail(); });
+
+function paintDetail() {
+  if (!detailId) return;
+  const t = byId[detailId], s = tileState(t);
+  const key = JSON.stringify(s);
+  if (key === detailKey) return;
+  detailKey = key;
+  const body = $("dialog-body");
+  body.innerHTML = "";
+  body.append(el("h2", "", nameOf(t)));
+  body.append(el("div", "", `상태: ${s.detail || "?"}  ·  경로: ${s.source === "HA" ? "집 서버(로컬)" : s.source === "GOOGLE" ? "구글 홈" : "없음"}`));
+  const vac = t.kind === "VACUUM";
+  body.append(row(btn(vac ? "청소 시작" : "켜기", "primary", () => setPower(t.id, true)), btn(vac ? "충전대로" : "끄기", "outline", () => setPower(t.id, false))));
+
+  if (s.ac) {
+    const ac = s.ac;
+    body.append(el("div", "label", "희망 온도"));
+    body.append(row(
+      btn("－", "outline", () => ac.target != null && haSet(t.id, "climate", "set_temperature", { temperature: Math.max(ac.min, ac.target - ac.step) }, `희망 온도 ${fmt(Math.max(ac.min, ac.target - ac.step))}°`)),
+      el("span", "big", ac.target != null ? fmt(ac.target) + "°" : "-"),
+      btn("＋", "outline", () => ac.target != null && haSet(t.id, "climate", "set_temperature", { temperature: Math.min(ac.max, ac.target + ac.step) }, `희망 온도 ${fmt(Math.min(ac.max, ac.target + ac.step))}°`)),
+      ac.current != null ? el("span", "note", `실내 ${fmt(ac.current)}°`) : null));
+    body.append(el("div", "label", "모드"));
+    body.append(row(...ac.modes.filter((m) => m !== "off").map((m) =>
+      chip(modeKo(m), ac.mode === m, () => haSet(t.id, "climate", "set_hvac_mode", { hvac_mode: m }, `모드 ${modeKo(m)}`)))));
+  }
+  if (s.dh) {
+    const dh = s.dh;
+    body.append(el("div", "label", "목표 습도"));
+    body.append(row(
+      btn("－", "outline", () => dh.target != null && haSet(t.id, "humidifier", "set_humidity", { humidity: Math.max(dh.min, dh.target - 5) }, `목표 습도 ${Math.max(dh.min, dh.target - 5)}%`)),
+      el("span", "big", dh.target != null ? dh.target + "%" : "-"),
+      btn("＋", "outline", () => dh.target != null && haSet(t.id, "humidifier", "set_humidity", { humidity: Math.min(dh.max, dh.target + 5) }, `목표 습도 ${Math.min(dh.max, dh.target + 5)}%`)),
+      dh.current != null ? el("span", "note", `현재 ${dh.current}%`) : null));
+    if (dh.modes.length) {
+      body.append(el("div", "label", "모드"));
+      body.append(row(...dh.modes.map((m) => chip(m, dh.mode === m, () => haSet(t.id, "humidifier", "set_mode", { mode: m }, `모드 ${m}`)))));
+    }
+  }
+  if (s.vac) {
+    const v = s.vac;
+    body.append(row(
+      btn("일시정지", "outline", () => haSet(t.id, "vacuum", "pause", {}, "일시정지", "명령 보냄")),
+      btn("위치 알림", "outline", () => haSet(t.id, "vacuum", "locate", {}, "위치 알림(소리)", "명령 보냄"))));
+    if (v.fans.length) {
+      body.append(el("div", "label", "흡입력"));
+      body.append(row(...v.fans.filter((f) => f !== "custom").map((f) =>
+        chip(fanKo(f), v.fan === f, () => haSet(t.id, "vacuum", "set_fan_speed", { fan_speed: f }, `흡입력 ${fanKo(f)}`)))));
+    }
+  }
+  if (s.source === "GOOGLE" && ["AC", "DEHUMIDIFIER", "VACUUM"].includes(t.kind)) {
+    body.append(el("p", "note", vac ? "구글 홈 경로에서는 청소 시작·복귀만 됩니다. 일시정지·흡입력·배터리는 집 서버가 연결돼 있을 때 됩니다."
+      : "구글 홈 경로에서는 켜고 끄기만 됩니다. 온도·모드는 집 서버가 연결돼 있을 때 조절됩니다."));
+  }
+  body.append(row(btn("닫기", "ghost", closeDetail)));
+}
+
+// ---------- 화면: 설정 ----------
+let settingsOpen = false, settingsKey = "";
+function openSettings() { settingsOpen = true; settingsKey = ""; buildSettings(); $("settings").classList.remove("hidden"); }
+function closeSettings() { settingsOpen = false; $("settings").classList.add("hidden"); }
+
+function buildSettings() {
+  const p = $("settings");
+  p.innerHTML = "";
+  const head = el("div", "row");
+  head.append(el("h1", "", "설정"), btn("닫기", "ghost", closeSettings));
+  p.append(head);
+
+  p.append(el("h3", "", "집 서버(Home Assistant)"));
+  p.append(el("div", "", null, "ha-status"));
+  const cfg = N ? JSON.parse(N.haConfig()) : { url: "", token: "" };
+  p.append(el("div", "label", "주소"));
+  const url = el("input"); url.type = "text"; url.value = cfg.url; p.append(url);
+  p.append(el("div", "label", "장기 액세스 토큰"));
+  p.append(el("div", "note", cfg.token ? `저장된 토큰: ${cfg.token}` : "저장된 토큰 없음"));
+  const tok = el("textarea"); tok.placeholder = "새 토큰을 붙여넣으세요 (비워 두면 기존 토큰 유지)"; p.append(tok);
+  const tokMsg = el("div", "note", ""); p.append(tokMsg);
+  tok.oninput = () => {
+    const v = tok.value.trim();
+    const prob = v ? tokenProblem(v) : null;
+    tokMsg.className = prob ? "warn" : "ok";
+    tokMsg.textContent = !v ? "" : prob ? "⚠️ " + prob : `✓ 형식 정상 (${v.length}자)`;
+  };
+  p.append(row(
+    btn("저장하고 연결", "primary", () => {
+      if (!N) return toast("앱 안에서만 됩니다");
+      const v = tok.value.trim();
+      const prob = v ? tokenProblem(v) : null;
+      if (prob) return toast("❌ 저장 안 함: " + prob);
+      const err = N.haConfigure(url.value.trim(), v);
+      if (err) return toast("❌ 저장 안 함: " + err);
+      toast("저장했습니다. 집 서버에 연결을 시도합니다…");
+      settingsKey = ""; buildSettings();
+    }),
+    btn("다시 연결", "outline", () => { if (N) { N.haReconnect(); toast("집 서버에 다시 연결합니다…"); } })));
+  p.append(el("p", "note", "토큰 만들기: 집 Wi-Fi 에서 브라우저로 집 서버 주소를 열고 → 프로필 → 보안 → 장기 액세스 토큰 → 만들기. 토큰은 이 폰의 앱 안에만 저장됩니다."));
+
+  p.append(el("h3", "", "구글 홈"));
+  p.append(el("div", "", null, "g-status"));
+  p.append(row(btn("권한 요청/변경", "outline", () => N && N.googlePermission()), btn("기기 다시 읽기", "outline", refreshGoogle)));
+
+  p.append(el("h3", "", "화면"));
+  const sw = el("label", "switch");
+  sw.append(el("span", "", "벽 모드 (화면 꺼짐 방지, 상태바 숨김)"));
+  const cb = el("input"); cb.type = "checkbox"; cb.checked = N ? N.wallMode() : false;
+  cb.onchange = () => { if (N) { N.setWallMode(cb.checked); toast(cb.checked ? "벽 모드 켬: 화면이 꺼지지 않고 상태바를 숨깁니다" : "벽 모드 끔"); } };
+  sw.append(cb); p.append(sw);
+  p.append(row(btn("화면 새로 받기", "outline", () => (N ? N.reload() : location.reload()))));
+  p.append(el("div", "note", null, "versions"));
+  paintSettings();
+}
+
+function paintSettings() {
+  if (!settingsOpen) return;
+  const ha = S.ha, g = S.google;
+  const key = JSON.stringify([ha.status, ha.error, ha.attempts, ha.lastConnected, Object.keys(ha.states).length, g, S.info, Math.floor(Date.now() / 5000)]);
+  if (key === settingsKey) return;
+  settingsKey = key;
+  const [icon, title, color] = {
+    CONNECTED: ["✅", "연결됨", "var(--mint)"],
+    CONNECTING: ["⏳", `연결 시도 중… (${ha.attempts}번째)`, "var(--amber)"],
+    NO_TOKEN: ["⚪", "설정 안 됨", "var(--muted)"],
+    AUTH_FAILED: ["❌", "토큰 오류", "var(--danger)"],
+    UNREACHABLE: ["❌", "서버에 닿지 않음 (자동 재시도 중)", "var(--danger)"],
+    ERROR: ["❌", "연결 실패 (자동 재시도 중)", "var(--danger)"],
+    NO_BRIDGE: ["⚪", "앱 밖에서 열림", "var(--muted)"],
+  }[ha.status] || ["?", ha.status, "var(--muted)"];
+  const box = $("ha-status");
+  box.className = "status"; box.style.borderColor = color; box.innerHTML = "";
+  const tl = el("div", "t", `${icon} ${title}`); tl.style.color = color; box.append(tl);
+  if (ha.status === "CONNECTED") box.append(el("div", "", `기기 ${Object.keys(ha.states).length}개의 상태를 받았습니다 · ${hms(ha.lastConnected)} 연결`));
+  if (ha.error && ha.status !== "CONNECTED") box.append(el("div", "", ha.error));
+  box.append(el("div", "note", `폰 네트워크: ${S.info.network}${S.info.network !== "Wi-Fi" ? " — 집 서버는 집 Wi-Fi 에서만 연결됩니다" : ""}`));
+
+  const gb = $("g-status");
+  gb.innerHTML = "";
+  gb.append(el("div", "", `권한: ${g.permission === "GRANTED" ? "✅ 허용됨" : g.permission ? "❌ " + g.permission : "확인 중…"}`));
+  if (g.error) gb.append(el("div", "warn", g.error));
+  if (g.readAt) {
+    const want = C.tiles.filter((t) => t.google || t.kind === "VACUUM");
+    const miss = want.filter((t) => !googleDevice(t)).map((t) => t.google ? `${t.googleRoom || t.room} '${t.google}'` : t.label);
+    gb.append(el("div", "note", `${hms(g.readAt)}에 기기 ${g.devices.length}개를 읽었고, 타일 ${want.length - miss.length}/${want.length}개를 찾았습니다` + (miss.length ? `. 못 찾음: ${miss.join(", ")}` : "")));
+  }
+  setText($("versions"), `앱 ${S.info.app} · 연결 모듈 v${S.info.bridge} · 화면 ${WEB_VERSION}`);
+}
+
+async function refreshGoogle() {
+  if (!N) return;
+  toast("구글 홈 기기를 다시 읽습니다…");
+  const r = await native("googleRefresh");
+  if (!r.ok) return toast("❌ 구글 홈 읽기 실패: " + r.error);
+  setTimeout(() => {
+    const want = C.tiles.filter((t) => t.google || t.kind === "VACUUM");
+    const miss = want.filter((t) => !googleDevice(t)).map((t) => t.label);
+    toast(`구글 홈: 기기 ${S.google.devices.length}개, 타일 ${want.length - miss.length}/${want.length}개 찾음` + (miss.length ? `. 못 찾음: ${miss.join(", ")}` : ""));
+  }, 300);
+}
+
+// ---------- 알림 ----------
+const queue = [];
+let snackTimer = null;
+function toast(text, undo = null) { queue.push({ text, undo }); if (!snackTimer) nextToast(); }
+function nextToast() {
+  const m = queue.shift();
+  if (!m) { $("snack").classList.add("hidden"); snackTimer = null; return; }
+  $("snack-text").textContent = m.text;
+  const u = $("snack-undo");
+  u.classList.toggle("hidden", !m.undo);
+  u.onclick = () => { m.undo && m.undo(); clearTimeout(snackTimer); nextToast(); };
+  $("snack").classList.remove("hidden");
+  snackTimer = setTimeout(nextToast, m.undo ? 5000 : queue.length ? 2500 : 4000);
+}
+
+// ---------- 공통 ----------
+function update() { settleOverrides(); paintTiles(); paintBanners(); paintDetail(); paintSettings(); paintTop(); }
+function paintTop() {
+  const d = new Date();
+  setText($("time"), `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`);
+  const w = S.ha.status === "CONNECTED" && S.ha.states[C.weather];
+  setText($("weather"), w ? [weatherKo(w.state), w.attributes?.temperature != null ? fmt(w.attributes.temperature) + "°" : null].filter(Boolean).join(" ") : "");
+}
+function el(tag, cls = "", text = null, id = null) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; if (id) e.id = id; return e; }
+function btn(text, cls, fn) { const b = el("button", cls, text); b.onclick = fn; return b; }
+function chip(text, on, fn) { return btn(text, "chip" + (on ? " on" : ""), fn); }
+function row(...kids) { const r = el("div", "row"); kids.filter(Boolean).forEach((k) => r.append(k)); return r; }
+function setText(e, t) { if (e && e.textContent !== t) e.textContent = t; }
+function hms(ms) { return ms ? new Date(ms).toLocaleTimeString("ko-KR", { hour12: false }) : "-"; }
+function fmt(n) { return Number.isInteger(n) ? String(n) : n.toFixed(1); }
+function nameOf(t) { return ["조명", "에어컨", "제습기"].includes(t.label) ? `${t.room} ${t.label}` : t.label; }
+function modeKo(m) { return { cool: "냉방", heat: "난방", dry: "제습", fan_only: "송풍", auto: "자동", heat_cool: "자동", off: "꺼짐" }[m] || m || ""; }
+function vacKo(s) { return { cleaning: "청소 중", docked: "충전대", returning: "복귀 중", paused: "일시정지", idle: "대기", error: "오류" }[s] || s || ""; }
+function fanKo(f) { return { quiet: "조용", balanced: "보통", turbo: "강", max: "최대", max_plus: "최대+", off: "끔", smart_mode: "스마트", custom: "사용자" }[f] || f || ""; }
+function weatherKo(s) {
+  return { sunny: "맑음", "clear-night": "맑음", partlycloudy: "구름조금", cloudy: "흐림", rainy: "비", pouring: "비", snowy: "눈", "snowy-rainy": "눈",
+    fog: "안개", windy: "바람", "windy-variant": "바람", lightning: "뇌우", "lightning-rainy": "뇌우" }[s] || "";
+}
+// HA 장기 액세스 토큰은 JWT(점 2개, eyJ 로 시작, 보통 180자 이상)
+function tokenProblem(s) {
+  if (/\s/.test(s)) return "토큰 안에 공백/줄바꿈이 있습니다. 다시 복사해 주세요";
+  if (!s.startsWith("eyJ") || s.split(".").length !== 3) return "HA 장기 액세스 토큰 모양이 아닙니다 (eyJ… 로 시작하고 점이 2개)";
+  if (s.length < 100) return `토큰이 너무 짧습니다 (${s.length}자). 일부만 복사된 것 같습니다`;
+  return null;
+}
+
+// 뒤로 가기: 열린 창이 있으면 닫는다
+window.__back = () => {
+  if (detailId) { closeDetail(); return true; }
+  if (settingsOpen) { closeSettings(); return true; }
+  return false;
+};
+
+// ---------- 시작 ----------
+$("alloff").onclick = allLightsOff;
+$("open-settings").onclick = openSettings;
+if (N) {
+  try { S.info = JSON.parse(N.info()); } catch (e) { /* 아주 오래된 앱 */ }
+  N.haWatch(JSON.stringify([...new Set(C.tiles.flatMap((t) => [t.ha, t.haBattery]).filter(Boolean).concat(C.weather))]));
+  N.hello();
+}
+buildRooms();
+buildGrid();
+update();
+setInterval(update, 1000);
