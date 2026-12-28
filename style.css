@@ -14,6 +14,7 @@ button:active { filter: brightness(1.25); }
 input[type=text], input[type=password], textarea {
   width: 100%; font: inherit; color: var(--fg); background: #1e1e1e; border: 1px solid #555; border-radius: 8px; padding: 10px;
 }
+input, textarea { user-select: text; }
 textarea { resize: vertical; min-height: 70px; font-family: monospace; font-size: 13px; }
 
 #top { display: flex; align-items: center; gap: 6px; padding: 10px 0; flex-wrap: wrap; }
@@ -26,6 +27,11 @@ textarea { resize: vertical; min-height: 70px; font-family: monospace; font-size
 #wx-extra, #wx-adv { display: none; margin-left: 10px; }
 #wx-adv { color: #c9a24a; }
 #top #rot { padding: 8px 4px; } #top #open-settings { padding: 8px 6px; }
+.chip.room::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--rc); margin-right: 6px; vertical-align: 1px; }
+.chip.room.on { border-color: var(--rc); color: var(--fg); background: #2c2c2c; }
+.swatches { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0 14px; }
+.swatch { width: 40px; height: 40px; padding: 0; border-radius: 50%; border: 3px solid transparent; }
+.swatch.sel { border-color: #fff; }
 .chip.oncount.lit { border-color: var(--mint); color: var(--mint); }
 .chip.oncount.lit.on { background: #1d3a2f; }
 
@@ -34,11 +40,11 @@ textarea { resize: vertical; min-height: 70px; font-family: monospace; font-size
 
 #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; padding-bottom: 80px; }
 .room-h { grid-column: 1 / -1; color: var(--muted); font-size: 14px; margin: 8px 0 0; }
-.tile { position: relative; height: var(--th, 110px); overflow: hidden; border-radius: 14px; padding: 12px; background: var(--off); color: var(--fg); transition: background .2s; }
+.tile { position: relative; height: var(--th, 110px); overflow: hidden; border-radius: 14px; padding: 12px; background: var(--tint, var(--off)); color: var(--fg); transition: background .2s; }
 .tile .name { font-size: 19px; font-weight: 700; }
 .tile .detail { font-size: 14px; opacity: .85; margin-top: 2px; }
 .tile .badge { position: absolute; right: 12px; bottom: 8px; font-size: 11px; opacity: .6; }
-.tile.dead { background: var(--dead); color: #777; }
+.tile.dead { background: var(--tint-dead, var(--dead)); color: #777; }
 .tile.on { background: var(--amber); color: #1b1b1b; }
 .tile.on.sky { background: var(--sky); } .tile.on.mint { background: var(--mint); }
 .tile.fav::after { content: "★"; position: absolute; top: 6px; right: 6px; width: 20px; height: 20px; border-radius: 50%; background: rgba(0,0,0,.55); color: #ffd400; font-size: 13px; line-height: 20px; text-align: center; pointer-events: none; }

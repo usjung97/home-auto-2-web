@@ -3,7 +3,7 @@
 // 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
 "use strict";
 
-const WEB_VERSION = "1.7";
+const WEB_VERSION = "1.8";
 const NEED_BRIDGE = 1;
 const C = window.CONFIG;
 const N = window.NativeBridge || null;
@@ -25,7 +25,47 @@ let reqSeq = 0;
 const P = Object.assign({
   fav: ["geone", "geokeo", "tidong", "byeokdong", "tv", "ac_living", "light_anbang", "ac_anbang"],
   fit: true, idleMin: 0, outVacuum: false, view: "fav",
+  roomNames: {}, roomColors: {},
 }, JSON.parse(localStorage.getItem("prefs") || "{}"));
+
+// ---------- 방 이름·색 (방 이름을 길게 눌러 바꾼다) ----------
+const ROOM_DEFAULT = { 거실: "#4f8cff", 주방: "#ff8a3d", 안방: "#b07cff", 윤수방: "#4cc38a", 컴퓨터방: "#ff6b8b" };
+const PALETTE = ["#4f8cff", "#36b9d6", "#4cc38a", "#a3c84a", "#e6c84a", "#ff8a3d", "#ff6b8b", "#e05a5a", "#b07cff", "#8a8a8a"];
+function roomName(r) { return P.roomNames[r] || r; }
+function roomColor(r) { return P.roomColors[r] || ROOM_DEFAULT[r] || "#8a8a8a"; }
+// 색을 어두운 바탕(#262626)에 a 만큼 섞은 흐린 색
+function tint(hex, a) {
+  const n = parseInt(hex.slice(1), 16), base = [0x26, 0x26, 0x26];
+  return "rgb(" + [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c, i) => Math.round(base[i] + (c - base[i]) * a)).join(",") + ")";
+}
+function openRoomEdit(r) {
+  let color = roomColor(r);
+  openStatic((body) => {
+    body.append(el("h2", "", `방 설정: ${roomName(r)}`));
+    body.append(el("div", "note", "이름"));
+    const inp = el("input"); inp.type = "text"; inp.value = roomName(r); inp.maxLength = 12;
+    body.append(inp);
+    body.append(el("div", "note", "색 (이 방 기기 버튼의 바탕이 이 색으로 흐리게 바뀝니다)"));
+    const sw = el("div", "swatches");
+    const paint = () => sw.querySelectorAll("button").forEach((b) => b.classList.toggle("sel", b.dataset.c === color));
+    for (const c of PALETTE) {
+      const b = el("button", "swatch"); b.dataset.c = c; b.style.background = c;
+      b.onclick = () => { color = c; paint(); };
+      sw.append(b);
+    }
+    body.append(sw); paint();
+    body.append(row(
+      btn("저장", "primary", () => {
+        const name = inp.value.trim();
+        if (name && name !== r) P.roomNames[r] = name; else delete P.roomNames[r];
+        if (color !== ROOM_DEFAULT[r]) P.roomColors[r] = color; else delete P.roomColors[r];
+        savePrefs(); closeDetail(); buildRooms(); buildGrid(); paintTiles();
+        toast(`✅ ${roomName(r)}: 저장했습니다`);
+      }),
+      btn("처음대로", "outline", () => { inp.value = r; color = ROOM_DEFAULT[r] || "#8a8a8a"; paint(); }),
+      btn("닫기", "ghost", closeDetail)));
+  });
+}
 P.fav = P.fav.filter((id) => byId[id]);
 S.room = P.view;
 function savePrefs() { localStorage.setItem("prefs", JSON.stringify(P)); }
@@ -320,10 +360,12 @@ function buildGrid() {
   }
   let lastRoom = null;
   for (const t of list) {
-    if (S.room === "전체" && t.room !== lastRoom) { g.append(el("div", "room-h", t.room)); lastRoom = t.room; }
+    if (S.room === "전체" && t.room !== lastRoom) { const h = el("div", "room-h", roomName(t.room)); h.style.color = roomColor(t.room); g.append(h); lastRoom = t.room; }
     const e = el("div", "tile");
+    e.style.setProperty("--tint", tint(roomColor(t.room), 0.22));
+    e.style.setProperty("--tint-dead", tint(roomColor(t.room), 0.08));
     e.innerHTML = `<div class="name"></div><div class="detail"></div><div class="badge"></div>`;
-    e.querySelector(".name").textContent = flat ? nameOf(t) : t.label in { 조명: 1, 에어컨: 1, 제습기: 1 } && t.room !== "거실" ? `${t.room} ${t.label}` : t.label;
+    e.querySelector(".name").textContent = flat ? nameOf(t) : t.label in { 조명: 1, 에어컨: 1, 제습기: 1 } && t.room !== "거실" ? `${roomName(t.room)} ${t.label}` : t.label;
     onPress(e, () => { const s = tileState(t); setPower(t.id, !(s.on ?? false)); }, () => openDetail(t.id));
     tileEls[t.id] = e;
     g.append(e);
@@ -390,9 +432,15 @@ function paintTiles() {
 function buildRooms() {
   const nav = $("rooms");
   nav.innerHTML = "";
-  for (const [r, label] of [["fav", "★ 즐겨찾기"], ["on", "켜짐"], ["전체", "전체"], ...C.rooms.map((x) => [x, x])]) {
+  for (const [r, label] of [["fav", "★ 즐겨찾기"], ["on", "켜짐"], ["전체", "전체"], ...C.rooms.map((x) => [x, roomName(x)])]) {
+    const isRoom = C.rooms.includes(r);
     const b = el("button", "chip" + (S.room === r ? " on" : "") + (r === "on" ? " oncount" : ""), label);
-    b.onclick = () => { S.room = r; P.view = r; savePrefs(); buildRooms(); buildGrid(); paintTiles(); };
+    const go = () => { S.room = r; P.view = r; savePrefs(); buildRooms(); buildGrid(); paintTiles(); };
+    if (isRoom) {
+      b.style.setProperty("--rc", roomColor(r));
+      b.classList.add("room");
+      onPress(b, go, () => openRoomEdit(r));
+    } else b.onclick = go;
     nav.append(b);
   }
 }
@@ -958,7 +1006,7 @@ function row(...kids) { const r = el("div", "row"); kids.filter(Boolean).forEach
 function setText(e, t) { if (e && e.textContent !== t) e.textContent = t; }
 function hms(ms) { return ms ? new Date(ms).toLocaleTimeString("ko-KR", { hour12: false }) : "-"; }
 function fmt(n) { return Number.isInteger(n) ? String(n) : n.toFixed(1); }
-function nameOf(t) { return ["조명", "에어컨", "제습기"].includes(t.label) ? `${t.room} ${t.label}` : t.label; }
+function nameOf(t) { return ["조명", "에어컨", "제습기"].includes(t.label) ? `${roomName(t.room)} ${t.label}` : t.label; }
 function modeKo(m) { return { cool: "냉방", heat: "난방", dry: "제습", fan_only: "송풍", auto: "자동", heat_cool: "자동", off: "꺼짐" }[m] || m || ""; }
 function vacKo(s) { return { cleaning: "청소 중", docked: "충전대", returning: "복귀 중", paused: "일시정지", idle: "대기", error: "오류" }[s] || s || ""; }
 function fanKo(f) { return { quiet: "조용", balanced: "보통", turbo: "강", max: "최대", max_plus: "최대+", off: "끔", smart_mode: "스마트", custom: "사용자" }[f] || f || ""; }
