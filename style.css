@@ -38,6 +38,7 @@ textarea { resize: vertical; min-height: 70px; font-family: monospace; font-size
 .tile.dead { background: var(--dead); color: #777; }
 .tile.on { background: var(--amber); color: #1b1b1b; }
 .tile.on.sky { background: var(--sky); } .tile.on.mint { background: var(--mint); }
+.tile.fav::after { content: "★"; position: absolute; top: 6px; right: 6px; width: 20px; height: 20px; border-radius: 50%; background: rgba(0,0,0,.55); color: #ffd400; font-size: 13px; line-height: 20px; text-align: center; pointer-events: none; }
 .tile.pending { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 0%,100% { box-shadow: 0 0 0 3px rgba(255,255,255,.3) inset; } 50% { box-shadow: 0 0 0 3px rgba(255,255,255,1) inset; } }
 

@@ -3,7 +3,7 @@
 // 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
 "use strict";
 
-const WEB_VERSION = "1.4";
+const WEB_VERSION = "1.5";
 const NEED_BRIDGE = 1;
 const C = window.CONFIG;
 const N = window.NativeBridge || null;
@@ -381,7 +381,7 @@ function paintTiles() {
   for (const [id, e] of Object.entries(tileEls)) {
     if (!e.isConnected) continue;
     const t = byId[id], s = tileState(t);
-    e.className = "tile" + (!s.online ? " dead" : s.on ? " on" : "") + (t.kind === "AC" ? " sky" : ["DEHUMIDIFIER", "PURIFIER", "VACUUM"].includes(t.kind) ? " mint" : "") + (s.pending ? " pending" : "");
+    e.className = "tile" + (!s.online ? " dead" : s.on ? " on" : "") + (t.kind === "AC" ? " sky" : ["DEHUMIDIFIER", "PURIFIER", "VACUUM"].includes(t.kind) ? " mint" : "") + (s.pending ? " pending" : "") + (S.room !== "fav" && P.fav.includes(id) ? " fav" : "");
     setText(e.querySelector(".detail"), s.detail || "…");
     setText(e.querySelector(".badge"), s.source === "HA" ? "로컬" : s.source === "GOOGLE" ? "구글" : "");
   }
@@ -684,6 +684,7 @@ function toggleFav(id, quiet = false) {
   if (!quiet) toast(i >= 0 ? `☆ ${nameOf(t)}: 즐겨찾기에서 뺐습니다` : `★ ${nameOf(t)}: 즐겨찾기에 넣었습니다`);
   detailKey = "";
   if (S.room === "fav") buildGrid();
+  paintTiles();
 }
 function moveFav(i, d) {
   const j = i + d;
