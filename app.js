@@ -3,7 +3,7 @@
 // 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
 "use strict";
 
-const WEB_VERSION = "1.2";
+const WEB_VERSION = "1.3";
 const NEED_BRIDGE = 1;
 const C = window.CONFIG;
 const N = window.NativeBridge || null;
@@ -238,6 +238,52 @@ async function humSet(id, value) {
   toast(r.ok ? `✅ ${nameOf(t)} ${what} 설정 완료 (구글)` : `❌ ${nameOf(t)} ${what} 실패 (구글): ${r.error}`);
 }
 
+// TV 리모컨: 집 서버(삼성 TV 직접)가 되면 그쪽 키, 아니면 구글 홈 명령
+const TV_KEYS = { up: "KEY_UP", down: "KEY_DOWN", left: "KEY_LEFT", right: "KEY_RIGHT", ok: "KEY_ENTER", back: "KEY_RETURN",
+  home: "KEY_HOME", vol_up: "KEY_VOLUP", vol_down: "KEY_VOLDOWN", mute: "KEY_MUTE", ch_up: "KEY_CHUP", ch_down: "KEY_CHDOWN",
+  source: "KEY_SOURCE", play: "KEY_PLAY", pause: "KEY_PAUSE" };
+const TV_GOOGLE = { vol_up: "tv_vol_up", vol_down: "tv_vol_down", ch_up: "tv_ch_up", ch_down: "tv_ch_down", play: "tv_play",
+  pause: "tv_pause", source: "tv_input_next" };
+const TV_KO = { up: "위", down: "아래", left: "왼쪽", right: "오른쪽", ok: "확인", back: "뒤로", home: "홈", vol_up: "음량 ＋",
+  vol_down: "음량 －", mute: "음소거", ch_up: "채널 ＋", ch_down: "채널 －", source: "입력 전환", play: "재생", pause: "일시정지" };
+function tvRemotePath(t) {
+  const r = t.haRemote && S.ha.status === "CONNECTED" && S.ha.states[t.haRemote];
+  if (r && !["unavailable", "unknown"].includes(r.state)) return "HA";
+  const d = googleDevice(t);
+  return d && d.online && d.tv && S.info.bridge >= 4 ? "GOOGLE" : null;
+}
+async function tvKey(id, key) {
+  const t = byId[id], path = tvRemotePath(t), what = TV_KO[key];
+  let r;
+  if (path === "HA") r = await haCall("remote", "send_command", t.haRemote, { command: TV_KEYS[key] });
+  else if (path === "GOOGLE" && TV_GOOGLE[key]) r = await googleCmd(googleDevice(t).id, TV_GOOGLE[key]);
+  else return toast(`❌ TV ${what}: 지금 이 버튼을 보낼 경로가 없습니다` + (path === "GOOGLE" ? " (방향키·홈·뒤로·음소거는 집 Wi-Fi에서만 됩니다)" : ""));
+  // 리모컨은 자주 누르니 성공은 짧게, 실패만 자세히
+  toast(r.ok ? `✅ TV ${what} (${path === "HA" ? "로컬" : "구글"})` : `❌ TV ${what} 실패: ${r.error}`);
+}
+function paintTvRemote(body, t) {
+  const path = tvRemotePath(t), d = googleDevice(t), g = (d && d.tv) || {};
+  const ok = (k) => path === "HA" || (path === "GOOGLE" && TV_GOOGLE[k] &&
+    ({ vol_up: g.hasVol, vol_down: g.hasVol, ch_up: g.hasCh, ch_down: g.hasCh, play: g.hasPlay, pause: g.hasPlay, source: g.hasInput })[k]);
+  const k = (key, cls = "outline", text = TV_KO[key]) => { const b = btn(text, cls + " key", () => tvKey(t.id, key)); if (!ok(key)) b.disabled = true; return b; };
+  body.append(el("div", "label", "리모컨" + (path === "HA" ? " (집 서버, 로컬)" : path === "GOOGLE" ? " (구글 홈)" : "")));
+  if (!path) {
+    body.append(el("p", "note", S.info.bridge < 4 && d && d.online ? "구글 홈으로 리모컨을 쓰려면 앱 1.3 이상을 설치해 주세요."
+      : "TV가 꺼져 있거나 연결된 경로가 없습니다. TV를 켠 뒤 다시 열어 주세요."));
+    return;
+  }
+  const pad = el("div", "dpad");
+  [["", null], ["up", "▲"], ["", null], ["left", "◀"], ["ok", "확인"], ["right", "▶"], ["", null], ["down", "▼"], ["", null]]
+    .forEach(([key, txt]) => pad.append(key ? k(key, key === "ok" ? "primary" : "outline", txt) : el("span", "")));
+  body.append(pad);
+  body.append(row(k("back", "outline", "↩ 뒤로"), k("home", "outline", "⌂ 홈"), k("source", "outline", "입력")));
+  body.append(row(el("span", "note", "음량"), k("vol_down", "outline", "－"), k("vol_up", "outline", "＋"), k("mute", "outline", "음소거"),
+    path === "GOOGLE" && g.vol != null ? el("span", "note", `${g.vol}`) : null));
+  body.append(row(el("span", "note", "채널"), k("ch_down", "outline", "－"), k("ch_up", "outline", "＋"),
+    k("play", "outline", "▶ 재생"), k("pause", "outline", "❚❚")));
+  if (path === "GOOGLE") body.append(el("p", "note", "구글 홈 경로에서는 방향키·확인·뒤로·홈·음소거가 안 됩니다. 집 Wi-Fi에서는 모든 버튼이 됩니다."));
+}
+
 async function haSet(id, domain, service, data, what, done = "설정 완료") {
   const t = byId[id];
   const r = await haCall(domain, service, t.ha, data);
@@ -342,6 +388,7 @@ function paintDetail() {
   const vac = t.kind === "VACUUM";
   body.append(row(btn(vac ? "청소 시작" : "켜기", "primary", () => setPower(t.id, true)), btn(vac ? "충전대로" : "끄기", "outline", () => setPower(t.id, false))));
 
+  if (t.kind === "TV") paintTvRemote(body, t);
   if (s.ac) {
     const ac = s.ac;
     body.append(el("div", "label", "희망 온도"));
@@ -549,7 +596,7 @@ $("alloff").onclick = allLightsOff;
 $("open-settings").onclick = openSettings;
 if (N) {
   try { S.info = JSON.parse(N.info()); } catch (e) { /* 아주 오래된 앱 */ }
-  N.haWatch(JSON.stringify([...new Set(C.tiles.flatMap((t) => [t.ha, t.haBattery]).filter(Boolean).concat(C.weather))]));
+  N.haWatch(JSON.stringify([...new Set(C.tiles.flatMap((t) => [t.ha, t.haBattery, t.haRemote]).filter(Boolean).concat(C.weather))]));
   N.hello();
 }
 buildRooms();
