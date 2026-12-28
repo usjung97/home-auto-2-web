@@ -3,7 +3,7 @@
 // 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
 "use strict";
 
-const WEB_VERSION = "1.5";
+const WEB_VERSION = "1.6";
 const NEED_BRIDGE = 1;
 const C = window.CONFIG;
 const N = window.NativeBridge || null;
@@ -36,7 +36,7 @@ window.__native = (event, data) => {
   else if (event === "google") S.google = data;
   else if (event === "result") { const r = pending[data.reqId]; delete pending[data.reqId]; if (r) r(data); }
   else if (event === "message") toast(data.text);
-  else if (event === "resume") S.info.network = data.network;
+  else if (event === "resume") { S.info.network = data.network; checkUpdate(); }
   update();
 };
 
@@ -646,7 +646,7 @@ function paintSettings() {
     const miss = want.filter((t) => !googleDevice(t)).map((t) => t.google ? `${t.googleRoom || t.room} '${t.google}'` : t.label);
     gb.append(el("div", "note", `${hms(g.readAt)}에 기기 ${g.devices.length}개를 읽었고, 타일 ${want.length - miss.length}/${want.length}개를 찾았습니다` + (miss.length ? `. 못 찾음: ${miss.join(", ")}` : "")));
   }
-  setText($("versions"), `앱 ${S.info.app} · 연결 모듈 v${S.info.bridge} · 화면 ${WEB_VERSION}`);
+  setText($("versions"), `앱 ${S.info.app} · 연결 모듈 v${S.info.bridge} · 화면 ${WEB_VERSION}` + (window.__BUILD ? ` (${window.__BUILD})` : ""));
 }
 
 async function refreshGoogle() {
@@ -770,13 +770,20 @@ function paintIdle() {
   if (box.dataset.key === key) return;
   box.dataset.key = key;
   box.innerHTML = "";
-  box.append(el("div", "idle-time", hhmm()));
-  box.append(el("div", "idle-date", d.toLocaleDateString("ko-KR", { month: "long", day: "numeric", weekday: "long" })));
-  if (W.cur) box.append(el("div", "idle-wx", `${wmo(W.cur.weather_code)[1]} ${Math.round(W.cur.temperature_2m)}°  ${wmo(W.cur.weather_code)[0]}`));
+  const inner = el("div", "idle-box");
+  box.append(inner);
+  const add = (n) => inner.append(n);
+  add(el("div", "idle-time", hhmm()));
+  add(el("div", "idle-date", d.toLocaleDateString("ko-KR", { month: "long", day: "numeric", weekday: "long" })));
+  if (W.cur) add(el("div", "idle-wx", `${wmo(W.cur.weather_code)[1]} ${Math.round(W.cur.temperature_2m)}°  ${wmo(W.cur.weather_code)[0]}`));
   const adv = weatherAdvice();
-  if (adv.length) box.append(el("div", "idle-adv", adv.join("  ·  ")));
-  box.append(el("div", "idle-on", on.length ? `켜진 기기 ${on.length}개: ${on.slice(0, 4).map(nameOf).join(", ")}${on.length > 4 ? " …" : ""}` : "켜진 기기 없음"));
-  box.append(el("div", "idle-hint", "화면을 누르면 돌아갑니다"));
+  if (adv.length) add(el("div", "idle-adv", adv.join("  ·  ")));
+  add(el("div", "idle-on", on.length ? `켜진 기기 ${on.length}개: ${on.slice(0, 4).map(nameOf).join(", ")}${on.length > 4 ? " …" : ""}` : "켜진 기기 없음"));
+  add(el("div", "idle-hint", "화면을 누르면 돌아갑니다"));
+  // 번인 방지: 분이 바뀔 때마다(다시 그릴 때마다) 글자 묶음을 화면 안의 다른 자리로 옮긴다
+  const fx = Math.max(0, box.clientWidth - inner.offsetWidth), fy = Math.max(0, box.clientHeight - inner.offsetHeight);
+  const p = [Math.random(), Math.random()];
+  inner.style.transform = `translate(${Math.round(p[0] * fx)}px, ${Math.round(p[1] * fy)}px)`;
 }
 
 // ---------- 날씨 (Open-Meteo, 무료·키 없음) ----------
@@ -978,3 +985,33 @@ buildRooms();
 buildGrid();
 update();
 setInterval(update, 1000);
+
+// ---------- 새 화면 자동 적용 ----------
+// 5분마다, 그리고 앱을 다시 앞으로 가져올 때 version.json 을 확인한다. 새로 배포됐으면
+// 설정·상세 창이 닫혀 있고 20초 동안 손대지 않았을 때 다시 불러온다(대기 화면이었으면 대기 화면으로 돌아간다).
+let newBuild = "";
+async function checkUpdate() {
+  if (!window.__BUILD) return;
+  try {
+    const j = await (await fetch("version.json?t=" + Date.now(), { cache: "no-store" })).json();
+    if (j.build && j.build !== window.__BUILD) newBuild = j.build;
+  } catch (e) { /* 인터넷 안 됨: 다음에 */ }
+  applyUpdate();
+}
+function applyUpdate() {
+  if (!newBuild || settingsOpen || dialogOpen() || Date.now() - lastTouch < 20000) return;
+  const idle = !$("idle").classList.contains("hidden");
+  try { sessionStorage.setItem("resumeIdle", idle ? "1" : ""); localStorage.setItem("webBuild", newBuild); } catch (e) {}
+  newBuild = "";
+  if (N) N.reload(); else location.reload();
+}
+setInterval(checkUpdate, 5 * 60000);
+setInterval(applyUpdate, 15000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkUpdate(); });
+try {
+  if (sessionStorage.getItem("resumeIdle") === "1" && P.idleMin) {
+    sessionStorage.removeItem("resumeIdle");
+    lastTouch = 0;
+    setTimeout(checkIdle, 1500);
+  }
+} catch (e) {}

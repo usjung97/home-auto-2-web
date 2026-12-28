@@ -4,7 +4,7 @@
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); font-family: system-ui, "Noto Sans KR", sans-serif; }
-body { padding: env(safe-area-inset-top) 12px env(safe-area-inset-bottom); user-select: none; }
+body { visibility: visible; padding: env(safe-area-inset-top) 12px calc(env(safe-area-inset-bottom) + 24px); user-select: none; }
 button { font: inherit; border: 0; border-radius: 10px; padding: 8px 14px; background: #3a3a3a; color: var(--fg); cursor: pointer; }
 button.primary { background: var(--amber); color: #1b1b1b; font-weight: 700; }
 button.danger { background: #c0392b; color: #fff; font-weight: 700; }
@@ -94,10 +94,11 @@ button.key:disabled { opacity: .3; }
 .favrow button.outline { padding: 4px 10px; } .favrow button:disabled { opacity: .25; }
 
 /* 대기 화면 */
-#idle { position: fixed; inset: 0; background: #000; color: #bbb; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; padding: 20px; }
+#idle { position: fixed; inset: 0; background: #000; color: #bbb; z-index: 50; overflow: hidden; }
+.idle-box { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; padding: 10px; transition: transform 2s ease; max-width: 92vw; }
 .idle-time { font-size: 96px; font-weight: 200; color: #ddd; line-height: 1; }
 .idle-date { font-size: 20px; } .idle-wx { font-size: 26px; } .idle-adv { color: #c9a24a; font-size: 17px; }
-.idle-on { font-size: 15px; color: #888; } .idle-hint { position: absolute; bottom: 20px; font-size: 12px; color: #444; }
+.idle-on { font-size: 15px; color: #888; } .idle-hint { font-size: 12px; color: #444; }
 
 /* 가로 화면: 날씨 카드를 한 줄로 줄여 버튼 공간을 늘린다 */
 @media (orientation: landscape) {
