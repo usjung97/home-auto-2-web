@@ -3,7 +3,7 @@
 // 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
 "use strict";
 
-const WEB_VERSION = "1.61";
+const WEB_VERSION = "1.7";
 const NEED_BRIDGE = 1;
 const C = window.CONFIG;
 const N = window.NativeBridge || null;
@@ -449,6 +449,7 @@ function closeDetail() { detailId = null; $("dialog").classList.add("hidden"); }
 // 한 번 그리고 마는 창(외출, 날씨)
 function openStatic(render) {
   detailId = null;
+  wxOpenAt = 0;
   const body = $("dialog-body");
   body.innerHTML = "";
   render(body);
@@ -893,6 +894,7 @@ function paintWeatherCard() {
   if (adv.length) box.append(el("div", "advice", adv.join("  ·  ")));
   applyFit(); // 카드 높이가 바뀌면 버튼 크기도 다시 계산
 }
+let wxOpenAt = 0;
 function openWeather() {
   openStatic((body) => {
     body.append(el("h2", "", "날씨"));
@@ -919,6 +921,7 @@ function openWeather() {
     body.append(el("p", "note", `Open-Meteo · ${hms(W.at)} 기준`));
     body.append(row(btn("새로 고침", "outline", () => { W.at = 0; fetchWeather().then(() => { closeDetail(); openWeather(); }); }), btn("닫기", "ghost", closeDetail)));
   });
+  wxOpenAt = Date.now();
 }
 
 // ---------- 공통 ----------
@@ -936,6 +939,16 @@ function paintTop() {
   const txt = W.cur ? `${wmo(W.cur.weather_code)[1]} ${Math.round(W.cur.temperature_2m)}°`
     : w ? [weatherKo(w.state), w.attributes?.temperature != null ? fmt(w.attributes.temperature) + "°" : null].filter(Boolean).join(" ") : "";
   setText($("weather"), txt);
+  // 가로 화면에서만 보이는(CSS) 시계 옆 날씨 한 줄
+  const d = W.daily, c = W.cur;
+  setText($("wx-extra"), c ? [wmo(c.weather_code)[0], `체감 ${Math.round(c.apparent_temperature)}°`,
+    d ? `${Math.round(d.temperature_2m_min[0])}°/${Math.round(d.temperature_2m_max[0])}°` : null,
+    d ? `강수 ${d.precipitation_probability_max[0] ?? "-"}%` : null,
+    W.aq ? `미세 ${pmGrade(W.aq.pm10, "pm10")}·초미세 ${pmGrade(W.aq.pm2_5, "pm25")}` : null].filter(Boolean).join(" · ") : "");
+  setText($("wx-adv"), c ? weatherAdvice().join(" · ") : "");
+  // 날씨 창은 20초 동안 아무것도 누르지 않으면 닫는다
+  if (wxOpenAt && dialogOpen() && !detailId && Date.now() - Math.max(wxOpenAt, lastTouch) > 20000) closeDetail();
+  if (!dialogOpen()) wxOpenAt = 0;
   if (!$("idle").classList.contains("hidden")) paintIdle();
 }
 function el(tag, cls = "", text = null, id = null) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; if (id) e.id = id; return e; }
@@ -973,7 +986,7 @@ window.__back = () => {
 $("alloff").onclick = allLightsOff;
 $("go-out").onclick = openOut;
 $("rot").onclick = toggleRotation;
-$("weather").onclick = openWeather;
+$("weather").onclick = $("wx-extra").onclick = $("wx-adv").onclick = openWeather;
 $("open-settings").onclick = openSettings;
 loadWeatherCache();
 if (N) {
