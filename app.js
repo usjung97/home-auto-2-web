@@ -3,7 +3,7 @@
 // 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
 "use strict";
 
-const WEB_VERSION = "1.1";
+const WEB_VERSION = "1.2";
 const NEED_BRIDGE = 1;
 const C = window.CONFIG;
 const N = window.NativeBridge || null;
@@ -49,7 +49,14 @@ function googleDevice(t) {
     const exact = devs.find((d) => d.name === t.google && d.room === room);
     if (exact) return exact;
     const same = devs.filter((d) => d.name === t.google);
-    return same.length === 1 ? same[0] : null;
+    if (same.length === 1) return same[0];
+  }
+  if (t.kind === "DEHUMIDIFIER") {
+    // 구글 홈 이름을 모를 때: 같은 방에서 습도 기능이 있는 기기 하나
+    const h = devs.filter((d) => d.room === t.room && d.hum);
+    if (h.length === 1) return h[0];
+    const n = devs.filter((d) => d.room === t.room && /제습|dehumid/i.test(d.name));
+    if (n.length === 1) return n[0];
   }
   if (t.kind === "VACUUM") {
     const v = devs.filter((d) => (d.types || []).includes("RoboticVacuumCleanerDevice"));
@@ -77,6 +84,13 @@ function googleState(t) {
     const detail = on ? `${modeKo(ac.mode)} ${ac.target != null ? fmt(ac.target) + "°" : ""}`.trim()
       : "꺼짐" + (ac.current != null ? ` · 실내 ${fmt(ac.current)}°` : "");
     return { on, online: true, source: "GOOGLE", detail, ac };
+  }
+  if (t.kind === "DEHUMIDIFIER" && d.hum) {
+    const h = d.hum, on = d.on === true;
+    const dh = { target: h.target, current: h.current, mode: null, modes: [], min: h.min ?? 30, max: h.max ?? 70,
+      via: "GOOGLE", canSet: h.canSet };
+    return { on, online: true, source: "GOOGLE", dh,
+      detail: [on ? "켜짐" : "꺼짐", h.current != null ? `현재 ${Math.round(h.current)}%` : null].filter(Boolean).join(" · ") };
   }
   if (typeof d.on !== "boolean") return null;
   return { on: d.on, online: true, source: "GOOGLE", detail: d.on ? "켜짐" : "꺼짐" };
@@ -213,6 +227,17 @@ async function acSet(id, what, kind, value) {
   toast(r.ok ? `✅ ${nameOf(t)} ${what} 설정 완료 (구글)` : `❌ ${nameOf(t)} ${what} 실패 (구글): ${r.error}`);
 }
 
+// 제습기 목표 습도: 지금 경로로 보낸다
+async function humSet(id, value) {
+  const t = byId[id], s = tileState(t), what = `목표 습도 ${value}%`;
+  if (s.source === "HA") return haSet(id, "humidifier", "set_humidity", { humidity: value }, what);
+  if (S.info.bridge < 3) return toast(`❌ 구글 홈으로 습도를 바꾸려면 앱 1.2 이상이 필요합니다 (지금 ${S.info.app})`);
+  const d = googleDevice(t);
+  if (!d) return toast(`❌ ${nameOf(t)}: 구글 홈에서 기기를 찾을 수 없음`);
+  const r = await googleCmd(d.id, `hum_set:${value}`);
+  toast(r.ok ? `✅ ${nameOf(t)} ${what} 설정 완료 (구글)` : `❌ ${nameOf(t)} ${what} 실패 (구글): ${r.error}`);
+}
+
 async function haSet(id, domain, service, data, what, done = "설정 완료") {
   const t = byId[id];
   const r = await haCall(domain, service, t.ha, data);
@@ -333,9 +358,9 @@ function paintDetail() {
     const dh = s.dh;
     body.append(el("div", "label", "목표 습도"));
     body.append(row(
-      btn("－", "outline", () => dh.target != null && haSet(t.id, "humidifier", "set_humidity", { humidity: Math.max(dh.min, dh.target - 5) }, `목표 습도 ${Math.max(dh.min, dh.target - 5)}%`)),
+      btn("－", "outline", () => dh.target != null && humSet(t.id, Math.max(dh.min, dh.target - 5))),
       el("span", "big", dh.target != null ? dh.target + "%" : "-"),
-      btn("＋", "outline", () => dh.target != null && haSet(t.id, "humidifier", "set_humidity", { humidity: Math.min(dh.max, dh.target + 5) }, `목표 습도 ${Math.min(dh.max, dh.target + 5)}%`)),
+      btn("＋", "outline", () => dh.target != null && humSet(t.id, Math.min(dh.max, dh.target + 5))),
       dh.current != null ? el("span", "note", `현재 ${dh.current}%`) : null));
     if (dh.modes.length) {
       body.append(el("div", "label", "모드"));
@@ -357,6 +382,7 @@ function paintDetail() {
     const note = vac ? "구글 홈 경로에서는 청소 시작·복귀만 됩니다. 일시정지·흡입력·배터리는 집 서버가 연결돼 있을 때 됩니다."
       : t.kind === "AC" && s.ac ? (S.info.bridge < 2 ? "구글 홈으로 온도·모드를 바꾸려면 앱 1.1 이상을 설치해 주세요." : "구글 홈 경로로 온도·모드를 조절합니다. 반영까지 몇 초 걸릴 수 있습니다.")
       : t.kind === "AC" ? "구글 홈이 이 에어컨의 온도 정보를 알려주지 않아 켜고 끄기만 됩니다."
+      : t.kind === "DEHUMIDIFIER" && s.dh ? (S.info.bridge < 3 ? "구글 홈으로 습도를 바꾸려면 앱 1.2 이상을 설치해 주세요." : "구글 홈 경로로 목표 습도를 조절합니다. 모드는 집 서버가 연결돼 있을 때 바뀝니다.")
       : "구글 홈 경로에서는 켜고 끄기만 됩니다. 습도·모드는 집 서버가 연결돼 있을 때 조절됩니다.";
     body.append(el("p", "note", note));
   }
