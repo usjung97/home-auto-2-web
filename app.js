@@ -3,7 +3,7 @@
 // 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
 "use strict";
 
-const WEB_VERSION = "1.0";
+const WEB_VERSION = "1.1";
 const NEED_BRIDGE = 1;
 const C = window.CONFIG;
 const N = window.NativeBridge || null;
@@ -65,6 +65,18 @@ function googleState(t) {
     if (!d.vac) return null;
     const on = d.vac.op === 1;
     return { on, online: true, source: "GOOGLE", detail: VAC_OP[d.vac.op] || (on ? "청소 중" : "대기") };
+  }
+  if (t.kind === "AC" && d.thermo) {
+    const th = d.thermo;
+    const on = typeof d.on === "boolean" ? d.on : th.mode != null && th.mode !== "off";
+    // 모드 목록: 기기가 알려준 동작 방식(seq)으로 난방 포함 여부를 정한다
+    const heat = /Heating|Reheat/.test(th.seq || "") && !/^Cooling/.test(th.seq || "");
+    const modes = heat ? ["cool", "heat", "dry", "fan_only", "auto"] : ["cool", "dry", "fan_only", "auto"];
+    const ac = { mode: on ? th.mode : "off", target: th.target, current: th.current, modes,
+      min: th.min ?? 18, max: th.max ?? 30, step: 1, via: "GOOGLE" };
+    const detail = on ? `${modeKo(ac.mode)} ${ac.target != null ? fmt(ac.target) + "°" : ""}`.trim()
+      : "꺼짐" + (ac.current != null ? ` · 실내 ${fmt(ac.current)}°` : "");
+    return { on, online: true, source: "GOOGLE", detail, ac };
   }
   if (typeof d.on !== "boolean") return null;
   return { on: d.on, online: true, source: "GOOGLE", detail: d.on ? "켜짐" : "꺼짐" };
@@ -187,6 +199,20 @@ function batchResult(b, who, ok) {
     : `✅ ${b.label}: ${b.total}개 모두 완료`, b.undo);
 }
 
+// 에어컨 온도·모드: 지금 경로(집 서버/구글 홈)로 보낸다
+async function acSet(id, what, kind, value) {
+  const t = byId[id], s = tileState(t);
+  if (s.source === "HA") {
+    return kind === "temp" ? haSet(id, "climate", "set_temperature", { temperature: value }, what)
+      : haSet(id, "climate", "set_hvac_mode", { hvac_mode: value }, what);
+  }
+  if (S.info.bridge < 2) return toast(`❌ 구글 홈으로 온도·모드를 바꾸려면 앱 1.1 이상이 필요합니다 (지금 ${S.info.app})`);
+  const d = googleDevice(t);
+  if (!d) return toast(`❌ ${nameOf(t)}: 구글 홈에서 기기를 찾을 수 없음`);
+  const r = await googleCmd(d.id, kind === "temp" ? `thermo_temp:${value}` : `thermo_mode:${value}`);
+  toast(r.ok ? `✅ ${nameOf(t)} ${what} 설정 완료 (구글)` : `❌ ${nameOf(t)} ${what} 실패 (구글): ${r.error}`);
+}
+
 async function haSet(id, domain, service, data, what, done = "설정 완료") {
   const t = byId[id];
   const r = await haCall(domain, service, t.ha, data);
@@ -295,13 +321,13 @@ function paintDetail() {
     const ac = s.ac;
     body.append(el("div", "label", "희망 온도"));
     body.append(row(
-      btn("－", "outline", () => ac.target != null && haSet(t.id, "climate", "set_temperature", { temperature: Math.max(ac.min, ac.target - ac.step) }, `희망 온도 ${fmt(Math.max(ac.min, ac.target - ac.step))}°`)),
+      btn("－", "outline", () => { if (ac.target == null) return; const v = Math.max(ac.min, ac.target - ac.step); acSet(t.id, `희망 온도 ${fmt(v)}°`, "temp", v); }),
       el("span", "big", ac.target != null ? fmt(ac.target) + "°" : "-"),
-      btn("＋", "outline", () => ac.target != null && haSet(t.id, "climate", "set_temperature", { temperature: Math.min(ac.max, ac.target + ac.step) }, `희망 온도 ${fmt(Math.min(ac.max, ac.target + ac.step))}°`)),
+      btn("＋", "outline", () => { if (ac.target == null) return; const v = Math.min(ac.max, ac.target + ac.step); acSet(t.id, `희망 온도 ${fmt(v)}°`, "temp", v); }),
       ac.current != null ? el("span", "note", `실내 ${fmt(ac.current)}°`) : null));
     body.append(el("div", "label", "모드"));
     body.append(row(...ac.modes.filter((m) => m !== "off").map((m) =>
-      chip(modeKo(m), ac.mode === m, () => haSet(t.id, "climate", "set_hvac_mode", { hvac_mode: m }, `모드 ${modeKo(m)}`)))));
+      chip(modeKo(m), ac.mode === m, () => acSet(t.id, `모드 ${modeKo(m)}`, "mode", m)))));
   }
   if (s.dh) {
     const dh = s.dh;
@@ -328,8 +354,11 @@ function paintDetail() {
     }
   }
   if (s.source === "GOOGLE" && ["AC", "DEHUMIDIFIER", "VACUUM"].includes(t.kind)) {
-    body.append(el("p", "note", vac ? "구글 홈 경로에서는 청소 시작·복귀만 됩니다. 일시정지·흡입력·배터리는 집 서버가 연결돼 있을 때 됩니다."
-      : "구글 홈 경로에서는 켜고 끄기만 됩니다. 온도·모드는 집 서버가 연결돼 있을 때 조절됩니다."));
+    const note = vac ? "구글 홈 경로에서는 청소 시작·복귀만 됩니다. 일시정지·흡입력·배터리는 집 서버가 연결돼 있을 때 됩니다."
+      : t.kind === "AC" && s.ac ? (S.info.bridge < 2 ? "구글 홈으로 온도·모드를 바꾸려면 앱 1.1 이상을 설치해 주세요." : "구글 홈 경로로 온도·모드를 조절합니다. 반영까지 몇 초 걸릴 수 있습니다.")
+      : t.kind === "AC" ? "구글 홈이 이 에어컨의 온도 정보를 알려주지 않아 켜고 끄기만 됩니다."
+      : "구글 홈 경로에서는 켜고 끄기만 됩니다. 습도·모드는 집 서버가 연결돼 있을 때 조절됩니다.";
+    body.append(el("p", "note", note));
   }
   body.append(row(btn("닫기", "ghost", closeDetail)));
 }
