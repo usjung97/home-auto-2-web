@@ -26,7 +26,8 @@ textarea { resize: vertical; min-height: 70px; font-family: monospace; font-size
 #weather, #wx-extra, #wx-adv { cursor: pointer; }
 #wx-extra, #wx-adv { display: none; margin-left: 10px; }
 #wx-adv { color: #c9a24a; }
-#top #rot { padding: 8px 4px; } #top #open-settings { padding: 8px 6px; }
+#top #rot { padding: 8px 4px; } #top #open-settings { padding: 8px 6px; position: relative; }
+#open-settings.ha-off::after { content: ""; position: absolute; top: 3px; right: 1px; width: 7px; height: 7px; border-radius: 50%; background: #e0a030; pointer-events: none; }
 .chip.room::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--rc); margin-right: 6px; vertical-align: 1px; }
 .chip.room.on { border-color: var(--rc); color: var(--fg); background: #2c2c2c; }
 .swatches { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0 14px; }

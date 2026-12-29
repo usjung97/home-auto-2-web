@@ -3,7 +3,7 @@
 // 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
 "use strict";
 
-const WEB_VERSION = "1.91";
+const WEB_VERSION = "1.92";
 const NEED_BRIDGE = 1;
 const C = window.CONFIG;
 const N = window.NativeBridge || null;
@@ -72,6 +72,7 @@ function savePrefs() { localStorage.setItem("prefs", JSON.stringify(P)); }
 
 // ---------- 앱과 주고받기 ----------
 window.__native = (event, data) => {
+  if (event === "net") { S.info.network = data.network; return; }
   if (event === "ha") S.ha = data;
   else if (event === "google") S.google = data;
   else if (event === "result") { const r = pending[data.reqId]; delete pending[data.reqId]; if (r) r(data); }
@@ -475,9 +476,8 @@ function paintBanners() {
     const st = S.ha.status;
     if (st === "NO_TOKEN") out.push(["집 서버 토큰이 설정되지 않았습니다. 집 밖에서는 구글 홈으로 제어합니다.", ["설정", openSettings]]);
     else if (st === "AUTH_FAILED") out.push(["집 서버 토큰이 맞지 않습니다.", ["설정", openSettings]]);
-    else if (st === "UNREACHABLE" && S.info.network === "Wi-Fi") out.push(["집 서버에 닿지 않습니다 (구글 홈으로 제어 중).", ["설정", openSettings]]);
-    else if (st === "ERROR") out.push(["집 서버 연결 실패 (구글 홈으로 제어 중).", ["설정", openSettings]]);
   }
+  paintHaDot();
   const key = JSON.stringify(out.map((o) => o[0]));
   const box = $("banners");
   if (box.dataset.key === key) return;
@@ -490,6 +490,18 @@ function paintBanners() {
     if (act) { const btn = el("button", "ghost", act[0]); btn.onclick = act[1]; b.append(btn); }
     box.append(b);
   }
+}
+
+// 집 서버에 닿지 않을 때는 배너 대신 '설정' 버튼에 작은 점만 찍는다(화면이 흔들리지 않게).
+// 재연결 시도 중(CONNECTING)에는 직전 상태를 그대로 둔다.
+let haDotOn = false;
+function paintHaDot() {
+  const st = S.ha.status;
+  if (st === "CONNECTED" || st === "NO_TOKEN" || st === "AUTH_FAILED" || !N) haDotOn = false;
+  else if (st === "UNREACHABLE" || st === "ERROR") haDotOn = true;
+  const b = $("open-settings");
+  b.classList.toggle("ha-off", haDotOn);
+  b.title = haDotOn ? "집 서버에 닿지 않음 — 구글 홈으로 제어 중" : "설정";
 }
 
 // ---------- 화면: 상세 ----------
