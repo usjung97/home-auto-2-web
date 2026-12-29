@@ -3,7 +3,7 @@
 // 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
 "use strict";
 
-const WEB_VERSION = "1.8";
+const WEB_VERSION = "1.9";
 const NEED_BRIDGE = 1;
 const C = window.CONFIG;
 const N = window.NativeBridge || null;
@@ -324,11 +324,13 @@ function paintTvRemote(body, t) {
   const pad = el("div", "dpad");
   [["", null], ["up", "▲"], ["", null], ["left", "◀"], ["ok", "확인"], ["right", "▶"], ["", null], ["down", "▼"], ["", null]]
     .forEach(([key, txt]) => pad.append(key ? k(key, key === "ok" ? "primary" : "outline", txt) : el("span", "")));
-  body.append(pad);
-  body.append(row(k("back", "outline", "↩ 뒤로"), k("home", "outline", "⌂ 홈"), k("source", "outline", "입력")));
-  body.append(row(el("span", "note", "음량"), k("vol_down", "outline", "－"), k("vol_up", "outline", "＋"), k("mute", "outline", "음소거"),
+  const remote = el("div", "remote"), keys = el("div", "remote-keys");
+  remote.append(pad, keys);
+  body.append(remote);
+  keys.append(row(k("back", "outline", "↩ 뒤로"), k("home", "outline", "⌂ 홈"), k("source", "outline", "입력")));
+  keys.append(row(el("span", "note", "음량"), k("vol_down", "outline", "－"), k("vol_up", "outline", "＋"), k("mute", "outline", "음소거"),
     path === "GOOGLE" && g.vol != null ? el("span", "note", `${g.vol}`) : null));
-  body.append(row(el("span", "note", "채널"), k("ch_down", "outline", "－"), k("ch_up", "outline", "＋"),
+  keys.append(row(el("span", "note", "채널"), k("ch_down", "outline", "－"), k("ch_up", "outline", "＋"),
     k("play", "outline", "▶ 재생"), k("pause", "outline", "❚❚")));
   if (path === "GOOGLE") body.append(el("p", "note", "구글 홈 경로에서는 방향키·확인·뒤로·홈·음소거가 안 됩니다. 집 Wi-Fi에서는 모든 버튼이 됩니다."));
 }
@@ -500,9 +502,21 @@ function openStatic(render) {
   wxOpenAt = 0;
   const body = $("dialog-body");
   body.innerHTML = "";
+  body.classList.remove("wide");
   render(body);
   $("dialog").classList.remove("hidden");
+  markScroll(body);
 }
+// 내용이 창보다 길면 아래쪽에 "더 있음" 그림자를 보여 준다(스크롤바와 함께)
+function markScroll(box) {
+  requestAnimationFrame(() => {
+    const more = box.scrollHeight - box.clientHeight - box.scrollTop > 4;
+    box.classList.toggle("more", more);
+    box.classList.toggle("scrolly", box.scrollHeight > box.clientHeight + 4);
+  });
+}
+$("dialog-body").addEventListener("scroll", (e) => markScroll(e.currentTarget));
+window.addEventListener("resize", () => markScroll($("dialog-body")));
 function dialogOpen() { return !$("dialog").classList.contains("hidden"); }
 $("dialog").addEventListener("click", (e) => { if (e.target.id === "dialog") closeDetail(); });
 
@@ -514,47 +528,49 @@ function paintDetail() {
   detailKey = key;
   const body = $("dialog-body");
   body.innerHTML = "";
-  body.append(el("h2", "", nameOf(t)));
-  body.append(el("div", "", `상태: ${s.detail || "?"}  ·  경로: ${s.source === "HA" ? "집 서버(로컬)" : s.source === "GOOGLE" ? "구글 홈" : "없음"}`));
+  // 왼쪽(가로 화면): 이름·상태·켜기/끄기·닫기, 오른쪽: 세부 조작
+  const L = el("div", "d-info"), R = el("div", "d-ctl"), wrap = el("div", "d-wrap");
+  L.append(el("h2", "", nameOf(t)));
+  L.append(el("div", "", `상태: ${s.detail || "?"}  ·  경로: ${s.source === "HA" ? "집 서버(로컬)" : s.source === "GOOGLE" ? "구글 홈" : "없음"}`));
   const vac = t.kind === "VACUUM";
   const fav = P.fav.includes(t.id);
-  body.append(row(btn(vac ? "청소 시작" : "켜기", "primary", () => setPower(t.id, true)), btn(vac ? "충전대로" : "끄기", "outline", () => setPower(t.id, false)),
+  L.append(row(btn(vac ? "청소 시작" : "켜기", "primary", () => setPower(t.id, true)), btn(vac ? "충전대로" : "끄기", "outline", () => setPower(t.id, false)),
     chip(fav ? "★ 즐겨찾기" : "☆ 즐겨찾기", fav, () => toggleFav(t.id))));
 
-  if (t.kind === "TV") paintTvRemote(body, t);
+  if (t.kind === "TV") paintTvRemote(R, t);
   if (s.ac) {
     const ac = s.ac;
-    body.append(el("div", "label", "희망 온도"));
-    body.append(row(
+    R.append(el("div", "label", "희망 온도"));
+    R.append(row(
       btn("－", "outline", () => { if (ac.target == null) return; const v = Math.max(ac.min, ac.target - ac.step); acSet(t.id, `희망 온도 ${fmt(v)}°`, "temp", v); }),
       el("span", "big", ac.target != null ? fmt(ac.target) + "°" : "-"),
       btn("＋", "outline", () => { if (ac.target == null) return; const v = Math.min(ac.max, ac.target + ac.step); acSet(t.id, `희망 온도 ${fmt(v)}°`, "temp", v); }),
       ac.current != null ? el("span", "note", `실내 ${fmt(ac.current)}°`) : null));
-    body.append(el("div", "label", "모드"));
-    body.append(row(...ac.modes.filter((m) => m !== "off").map((m) =>
+    R.append(el("div", "label", "모드"));
+    R.append(row(...ac.modes.filter((m) => m !== "off").map((m) =>
       chip(modeKo(m), ac.mode === m, () => acSet(t.id, `모드 ${modeKo(m)}`, "mode", m)))));
   }
   if (s.dh) {
     const dh = s.dh;
-    body.append(el("div", "label", "목표 습도"));
-    body.append(row(
+    R.append(el("div", "label", "목표 습도"));
+    R.append(row(
       btn("－", "outline", () => dh.target != null && humSet(t.id, Math.max(dh.min, dh.target - 5))),
       el("span", "big", dh.target != null ? dh.target + "%" : "-"),
       btn("＋", "outline", () => dh.target != null && humSet(t.id, Math.min(dh.max, dh.target + 5))),
       dh.current != null ? el("span", "note", `현재 ${dh.current}%`) : null));
     if (dh.modes.length) {
-      body.append(el("div", "label", "모드"));
-      body.append(row(...dh.modes.map((m) => chip(m, dh.mode === m, () => haSet(t.id, "humidifier", "set_mode", { mode: m }, `모드 ${m}`)))));
+      R.append(el("div", "label", "모드"));
+      R.append(row(...dh.modes.map((m) => chip(m, dh.mode === m, () => haSet(t.id, "humidifier", "set_mode", { mode: m }, `모드 ${m}`)))));
     }
   }
   if (s.vac) {
     const v = s.vac;
-    body.append(row(
+    R.append(row(
       btn("일시정지", "outline", () => haSet(t.id, "vacuum", "pause", {}, "일시정지", "명령 보냄")),
       btn("위치 알림", "outline", () => haSet(t.id, "vacuum", "locate", {}, "위치 알림(소리)", "명령 보냄"))));
     if (v.fans.length) {
-      body.append(el("div", "label", "흡입력"));
-      body.append(row(...v.fans.filter((f) => f !== "custom").map((f) =>
+      R.append(el("div", "label", "흡입력"));
+      R.append(row(...v.fans.filter((f) => f !== "custom").map((f) =>
         chip(fanKo(f), v.fan === f, () => haSet(t.id, "vacuum", "set_fan_speed", { fan_speed: f }, `흡입력 ${fanKo(f)}`)))));
     }
   }
@@ -564,9 +580,15 @@ function paintDetail() {
       : t.kind === "AC" ? "구글 홈이 이 에어컨의 온도 정보를 알려주지 않아 켜고 끄기만 됩니다."
       : t.kind === "DEHUMIDIFIER" && s.dh ? (S.info.bridge < 3 ? "구글 홈으로 습도를 바꾸려면 앱 1.2 이상을 설치해 주세요." : "구글 홈 경로로 목표 습도를 조절합니다. 모드는 집 서버가 연결돼 있을 때 바뀝니다.")
       : "구글 홈 경로에서는 켜고 끄기만 됩니다. 습도·모드는 집 서버가 연결돼 있을 때 조절됩니다.";
-    body.append(el("p", "note", note));
+    L.append(el("p", "note", note));
   }
-  body.append(row(btn("닫기", "ghost", closeDetail)));
+  const close = row(btn("닫기", "ghost", closeDetail)); close.classList.add("d-close");
+  L.append(close);
+  wrap.append(L);
+  if (R.childElementCount) { wrap.append(R); wrap.classList.add("split"); }
+  body.append(wrap);
+  body.classList.toggle("wide", R.childElementCount > 0);
+  markScroll(body);
 }
 
 // ---------- 화면: 설정 ----------

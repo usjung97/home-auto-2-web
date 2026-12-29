@@ -54,6 +54,15 @@ textarea { resize: vertical; min-height: 70px; font-family: monospace; font-size
 .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
 .card { background: #202020; border-radius: 16px; padding: 18px; width: min(460px, 100%); max-height: 90vh; overflow-y: auto; }
 .card h2 { margin: 0 0 10px; font-size: 20px; }
+/* 스크롤이 있으면 오른쪽에 막대를 늘 보이게 하고, 아래에 더 있음을 그림자로 알린다 */
+.card, #settings { scrollbar-width: thin; scrollbar-color: #8a8a8a transparent; }
+.card::-webkit-scrollbar, #settings::-webkit-scrollbar { width: 6px; }
+.card::-webkit-scrollbar-thumb, #settings::-webkit-scrollbar-thumb { background: #8a8a8a; border-radius: 3px; }
+.card.more { box-shadow: inset 0 -28px 18px -14px rgba(0,0,0,.75); }
+.card.scrolly { padding-right: 12px; }
+.remote-keys .row { justify-content: center; }
+/* 세로: 닫기는 맨 아래 */
+.d-wrap { display: flex; flex-direction: column; } .d-info { display: contents; } .d-ctl { order: 1; } .d-close { order: 2; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
 .label { color: var(--muted); font-size: 13px; margin-top: 12px; }
 .big { font-size: 26px; font-weight: 700; min-width: 70px; text-align: center; }
@@ -120,4 +129,17 @@ button.key:disabled { opacity: .3; }
   .wx-info { display: flex; gap: 12px; flex-wrap: wrap; }
   #wx-card .advice { margin-top: 0; }
   .idle-time { font-size: 120px; }
+  /* 가로: 세부 창을 넓게 쓰고 왼쪽(정보)·오른쪽(조작) 두 칸으로 나눈다 */
+  .overlay { padding: 8px; }
+  .card { max-height: calc(100vh - 16px); padding: 12px 14px; }
+  .card.wide { width: min(920px, 100%); }
+  .d-wrap .d-info { display: block; }
+  .d-wrap.split { display: grid; grid-template-columns: minmax(180px, 34%) 1fr; gap: 16px; align-items: start; }
+  .d-ctl > .label:first-child { margin-top: 0; }
+  .card h2 { margin-bottom: 6px; }
+  .row { margin: 6px 0; }
+  .remote { display: flex; gap: 16px; align-items: center; justify-content: center; }
+  .remote .dpad { margin: 0; grid-template-columns: repeat(3, 64px); gap: 6px; }
+  .remote .dpad button { height: 46px; }
+  .remote-keys .row { justify-content: flex-start; }
 }
