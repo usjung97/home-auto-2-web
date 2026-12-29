@@ -3,7 +3,7 @@
 // 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
 "use strict";
 
-const WEB_VERSION = "1.9";
+const WEB_VERSION = "1.91";
 const NEED_BRIDGE = 1;
 const C = window.CONFIG;
 const N = window.NativeBridge || null;
@@ -76,7 +76,7 @@ window.__native = (event, data) => {
   else if (event === "google") S.google = data;
   else if (event === "result") { const r = pending[data.reqId]; delete pending[data.reqId]; if (r) r(data); }
   else if (event === "message") toast(data.text);
-  else if (event === "resume") { S.info.network = data.network; checkUpdate(); }
+  else if (event === "resume") { S.info.network = data.network; backToApp(); checkUpdate(); }
   update();
 };
 
@@ -717,7 +717,10 @@ function paintSettings() {
     const miss = want.filter((t) => !googleDevice(t)).map((t) => t.google ? `${t.googleRoom || t.room} '${t.google}'` : t.label);
     gb.append(el("div", "note", `${hms(g.readAt)}에 기기 ${g.devices.length}개를 읽었고, 타일 ${want.length - miss.length}/${want.length}개를 찾았습니다` + (miss.length ? `. 못 찾음: ${miss.join(", ")}` : "")));
   }
-  setText($("versions"), `앱 ${S.info.app} · 연결 모듈 v${S.info.bridge} · 화면 ${WEB_VERSION}` + (window.__BUILD ? ` (${window.__BUILD})` : ""));
+  let rl = []; try { rl = JSON.parse(localStorage.getItem("reloadLog") || "[]"); } catch (e) {}
+  const today = rl.filter((t) => Date.now() - t < 86400000);
+  setText($("versions"), `앱 ${S.info.app} · 연결 모듈 v${S.info.bridge} · 화면 ${WEB_VERSION}` + (window.__BUILD ? ` (${window.__BUILD})` : "")
+    + (today.length ? ` · 자동 새로 받기 24시간 ${today.length}회, 최근 ${hms(today[today.length - 1])}` : ""));
 }
 
 async function refreshGoogle() {
@@ -820,9 +823,20 @@ function toggleRotation() {
 let lastTouch = Date.now();
 document.addEventListener("pointerdown", (e) => {
   lastTouch = Date.now();
-  if (!$("idle").classList.contains("hidden")) { e.stopPropagation(); e.preventDefault(); wake(); }
+  if (!$("idle").classList.contains("hidden")) { e.stopPropagation(); e.preventDefault(); wake(); swallowUntil = Date.now() + 800; }
 }, true);
+// 대기 화면을 깨운 그 터치가 밑에 있던 버튼을 누르지 않게 한다
+let swallowUntil = 0;
+for (const ev of ["pointerup", "click", "pointermove"]) {
+  document.addEventListener(ev, (e) => { if (Date.now() < swallowUntil) { e.stopPropagation(); e.preventDefault(); } }, true);
+}
+// 앱으로 다시 돌아오면(홈 버튼 → 다시 열기) 손댄 것으로 보고 대기 화면을 끈다
+function backToApp() {
+  lastTouch = Date.now();
+  if (!$("idle").classList.contains("hidden")) wake();
+}
 function checkIdle() {
+  if (document.hidden) return; // 앱이 뒤에 있을 때는 대기 화면으로 바꾸지 않는다
   if (!P.idleMin || settingsOpen || dialogOpen() || !$("idle").classList.contains("hidden")) return;
   if (Date.now() - lastTouch < P.idleMin * 60000) return;
   $("idle").classList.remove("hidden");
@@ -1082,19 +1096,28 @@ async function checkUpdate() {
   applyUpdate();
 }
 function applyUpdate() {
-  if (!newBuild || settingsOpen || dialogOpen() || Date.now() - lastTouch < 20000) return;
+  if (!newBuild || document.hidden || settingsOpen || dialogOpen() || Date.now() - lastTouch < 20000) return;
+  // 같은 배포 때문에 이미 다시 불러왔는데도 예전 화면이면 또 부르지 않는다(무한 반복 방지)
+  let tried = ""; try { tried = sessionStorage.getItem("reloadFor") || ""; } catch (e) {}
+  if (tried === newBuild) { newBuild = ""; return; }
   const idle = !$("idle").classList.contains("hidden");
-  try { sessionStorage.setItem("resumeIdle", idle ? "1" : ""); localStorage.setItem("webBuild", newBuild); } catch (e) {}
+  try {
+    sessionStorage.setItem("reloadFor", newBuild);
+    sessionStorage.setItem("resumeIdle", idle ? "1" : "");
+    localStorage.setItem("webBuild", newBuild);
+    const log = JSON.parse(localStorage.getItem("reloadLog") || "[]");
+    log.push(Date.now()); localStorage.setItem("reloadLog", JSON.stringify(log.slice(-20)));
+  } catch (e) {}
   newBuild = "";
   if (N) N.reload(); else location.reload();
 }
 setInterval(checkUpdate, 5 * 60000);
 setInterval(applyUpdate, 15000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) checkUpdate(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { backToApp(); checkUpdate(); } });
 try {
   if (sessionStorage.getItem("resumeIdle") === "1" && P.idleMin) {
     sessionStorage.removeItem("resumeIdle");
-    lastTouch = 0;
+    lastTouch = Date.now() - P.idleMin * 60000;
     setTimeout(checkIdle, 1500);
   }
 } catch (e) {}
