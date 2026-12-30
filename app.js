@@ -3,7 +3,7 @@
 // 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
 "use strict";
 
-const WEB_VERSION = "1.96";
+const WEB_VERSION = "1.97";
 const NEED_BRIDGE = 1;
 const C = window.CONFIG;
 const N = window.NativeBridge || null;
@@ -697,9 +697,9 @@ function buildSettings() {
   const curO = N && S.info.bridge >= 5 ? N.orientation() : "auto";
   p.append(row(...[["auto", "자동"], ["portrait", "세로"], ["landscape", "가로"]].map(([m, ko]) =>
     chip(ko, curO === m, () => { setOrientation(m); settingsKey = ""; buildSettings(); }))));
-  p.append(el("div", "label", "대기 화면 (터치가 없으면 어둡게 시계·날씨만 표시, 설정 화면에서는 최소 1분)"));
+  p.append(el("div", "label", "대기 화면 (터치가 없으면 어둡게 시계·날씨만 표시, 설정·상세 창에서는 최소 1분)"));
   p.append(row(...[[0, "끔"], [1 / 6, "10초"], [1, "1분"], [3, "3분"], [10, "10분"]].map(([m, ko]) =>
-    chip(ko, Math.abs(P.idleMin - m) < 1e-6, () => { P.idleMin = m; savePrefs(); toast(m ? `${ko} 동안 터치가 없으면 대기 화면으로 바뀝니다 (설정 화면에서는 최소 1분)` : "대기 화면을 끕니다"); settingsKey = ""; buildSettings(); }))));
+    chip(ko, Math.abs(P.idleMin - m) < 1e-6, () => { P.idleMin = m; savePrefs(); toast(m ? `${ko} 동안 터치가 없으면 대기 화면으로 바뀝니다 (설정·상세 창에서는 최소 1분)` : "대기 화면을 끕니다"); settingsKey = ""; buildSettings(); }))));
   const sw = el("label", "switch");
   sw.append(el("span", "", "벽 모드 (화면 꺼짐 방지, 상태바 숨김)"));
   const cb = el("input"); cb.type = "checkbox"; cb.checked = N ? N.wallMode() : false;
@@ -859,8 +859,8 @@ function backToApp() {
   lastTouch = Date.now();
   if (!$("idle").classList.contains("hidden")) wake();
 }
-// 대기 화면까지의 시간: 설정 화면에서는 최소 1분(입력하는 중에 꺼지지 않게)
-function idleMs() { const ms = P.idleMin * 60000; return settingsOpen ? Math.max(ms, 60000) : ms; }
+// 대기 화면까지의 시간: 설정 화면·상세 창(외출·날씨 창 포함)에서는 최소 1분
+function idleMs() { const ms = P.idleMin * 60000; return settingsOpen || dialogOpen() ? Math.max(ms, 60000) : ms; }
 // 글자 입력도 손댄 것으로 본다
 for (const ev of ["keydown", "input"]) document.addEventListener(ev, () => { lastTouch = Date.now(); }, true);
 function checkIdle() {
