@@ -3,7 +3,7 @@
 // 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
 "use strict";
 
-const WEB_VERSION = "1.93";
+const WEB_VERSION = "1.94";
 const NEED_BRIDGE = 1;
 const C = window.CONFIG;
 const N = window.NativeBridge || null;
@@ -741,7 +741,7 @@ function paintSettings() {
   }
   let rl = []; try { rl = JSON.parse(localStorage.getItem("reloadLog") || "[]"); } catch (e) {}
   const today = rl.filter((t) => Date.now() - t < 86400000);
-  setText($("versions"), `앱 ${S.info.app} · 연결 모듈 v${S.info.bridge} · 화면 ${WEB_VERSION}` + (window.__BUILD ? ` (${window.__BUILD})` : "")
+  setText($("versions"), `앱 ${S.info.app} · 연결 모듈 v${S.info.bridge} · 화면 ${WEB_VERSION}` + (window.__BUILD ? ` (${window.__BUILD})` : "") + ` · 화면 ${innerWidth}×${innerHeight}`
     + (today.length ? ` · 자동 새로 받기 24시간 ${today.length}회, 최근 ${hms(today[today.length - 1])}` : ""));
 }
 
