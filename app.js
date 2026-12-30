@@ -3,7 +3,7 @@
 // 명령을 보내면 8초 동안 목표 상태를 먼저 보여 주고(pending), 기기 값이 따라오면 확정한다.
 "use strict";
 
-const WEB_VERSION = "1.92";
+const WEB_VERSION = "1.93";
 const NEED_BRIDGE = 1;
 const C = window.CONFIG;
 const N = window.NativeBridge || null;
@@ -609,13 +609,16 @@ function openSettings() { settingsOpen = true; settingsKey = ""; buildSettings()
 function closeSettings() { settingsOpen = false; $("settings").classList.add("hidden"); }
 
 function buildSettings() {
-  const p = $("settings");
-  p.innerHTML = "";
+  const root = $("settings");
+  let p = root;
+  root.innerHTML = "";
   const head = el("div", "row");
   head.append(el("h1", "", "설정"), btn("닫기", "ghost", closeSettings));
   p.append(head);
+  const cols = el("div", "set-cols"); root.append(cols);
+  const sec = (title) => { const d = el("div", "set-sec"); d.append(el("h3", "", title)); cols.append(d); return d; };
 
-  p.append(el("h3", "", "집 서버(Home Assistant)"));
+  p = sec("집 서버(Home Assistant)");
   p.append(el("div", "", null, "ha-status"));
   const cfg = N ? JSON.parse(N.haConfig()) : { url: "", token: "" };
   p.append(el("div", "label", "주소"));
@@ -644,43 +647,50 @@ function buildSettings() {
     btn("다시 연결", "outline", () => { if (N) { N.haReconnect(); toast("집 서버에 다시 연결합니다…"); } })));
   p.append(el("p", "note", "토큰 만들기: 집 Wi-Fi 에서 브라우저로 집 서버 주소를 열고 → 프로필 → 보안 → 장기 액세스 토큰 → 만들기. 토큰은 이 폰의 앱 안에만 저장됩니다."));
 
-  p.append(el("h3", "", "구글 홈"));
+  p = sec("구글 홈");
   p.append(el("div", "", null, "g-status"));
   p.append(row(btn("권한 요청/변경", "outline", () => N && N.googlePermission()), btn("기기 다시 읽기", "outline", refreshGoogle)));
 
-  p.append(el("h3", "", "즐겨찾기"));
+  p = sec("즐겨찾기");
   const fitSw = el("label", "switch");
   fitSw.append(el("span", "", "버튼을 화면 크기에 맞추기 (끄면 스크롤)"));
   const fitCb = el("input"); fitCb.type = "checkbox"; fitCb.checked = P.fit;
   fitCb.onchange = () => { P.fit = fitCb.checked; savePrefs(); applyFit(); toast(P.fit ? "즐겨찾기 버튼을 화면에 맞춥니다" : "즐겨찾기 버튼을 원래 크기로 두고 스크롤합니다"); };
   fitSw.append(fitCb); p.append(fitSw);
-  p.append(el("p", "note", "★ 표시한 기기가 즐겨찾기 화면에 이 순서로 나옵니다. ▲▼로 순서를 바꿉니다."));
-  const favBox = el("div", "favlist"); p.append(favBox);
+  // 즐겨찾기: 위 줄 = 즐겨찾기(순서대로), 아래 줄 = 나머지. 위에서 하나를 눌러 고른 뒤 ◀ ▶ 로 옮기거나 뺀다.
+  const favBox = el("div", "favpick"); p.append(favBox);
+  let favSel = null;
   const paintFavList = () => {
     favBox.innerHTML = "";
-    const ordered = [...P.fav.map((id) => byId[id]), ...C.tiles.filter((t) => !P.fav.includes(t.id))];
-    for (const t of ordered) {
-      const on = P.fav.includes(t.id), i = P.fav.indexOf(t.id);
-      const r = el("div", "favrow" + (on ? " on" : ""));
-      r.append(chip(on ? "★" : "☆", on, () => { toggleFav(t.id, true); paintFavList(); }), el("span", "", nameOf(t)));
-      if (on) {
-        const up = btn("▲", "outline", () => { moveFav(i, -1); paintFavList(); }); up.disabled = i === 0;
-        const dn = btn("▼", "outline", () => { moveFav(i, 1); paintFavList(); }); dn.disabled = i === P.fav.length - 1;
-        r.append(up, dn);
-      }
-      favBox.append(r);
+    if (!P.fav.includes(favSel)) favSel = null;
+    favBox.append(el("div", "label", "즐겨찾기 순서 — 눌러서 고른 뒤 옮기거나 빼기"));
+    const onRow = el("div", "chips");
+    P.fav.forEach((id, i) => onRow.append(chip(`${i + 1}. ${nameOf(byId[id])}`, favSel === id, () => { favSel = favSel === id ? null : id; paintFavList(); })));
+    if (!P.fav.length) onRow.append(el("span", "note", "없음 — 아래에서 눌러 추가하세요"));
+    favBox.append(onRow);
+    const i = P.fav.indexOf(favSel);
+    const l = btn("◀ 앞으로", "outline", () => { moveFav(i, -1); paintFavList(); }); l.disabled = i <= 0;
+    const r = btn("뒤로 ▶", "outline", () => { moveFav(i, 1); paintFavList(); }); r.disabled = i < 0 || i === P.fav.length - 1;
+    const x = btn("빼기", "outline", () => { toggleFav(favSel, true); favSel = null; paintFavList(); }); x.disabled = i < 0;
+    favBox.append(row(l, r, x));
+    const rest = C.tiles.filter((t) => !P.fav.includes(t.id));
+    if (rest.length) {
+      favBox.append(el("div", "label", "추가하려면 누르세요"));
+      const offRow = el("div", "chips");
+      rest.forEach((t) => offRow.append(chip("＋ " + nameOf(t), false, () => { toggleFav(t.id, true); paintFavList(); })));
+      favBox.append(offRow);
     }
   };
   paintFavList();
 
-  p.append(el("h3", "", "외출"));
+  p = sec("외출");
   const vSw = el("label", "switch");
   vSw.append(el("span", "", "외출할 때 로봇청소기 청소 시작 (기본값)"));
   const vCb = el("input"); vCb.type = "checkbox"; vCb.checked = P.outVacuum;
   vCb.onchange = () => { P.outVacuum = vCb.checked; savePrefs(); toast(P.outVacuum ? "외출 시 청소 시작을 기본으로 켭니다" : "외출 시 청소 시작을 기본으로 끕니다"); };
   vSw.append(vCb); p.append(vSw);
 
-  p.append(el("h3", "", "화면"));
+  p = sec("화면");
   p.append(el("div", "label", "화면 방향"));
   const curO = N && S.info.bridge >= 5 ? N.orientation() : "auto";
   p.append(row(...[["auto", "자동"], ["portrait", "세로"], ["landscape", "가로"]].map(([m, ko]) =>
